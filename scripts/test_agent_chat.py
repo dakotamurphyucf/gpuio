@@ -408,17 +408,17 @@ def exercise(mac, attachment):
     mac.press(first, one)
     actual = mac.draft(first, one)
     assert actual == 'Keep this newer draft', repr(actual)
-    mac.press(first, 'Attach text…')
-    # Select the exact file through its accessible screen bounds. macOS releases
-    # expose different row/cell parents and saved list/column/icon views; native
-    # double-click works without assuming a particular accessibility hierarchy.
+    # Raise the owner before the modal AppKit picker takes control of it.
     mac.set(mac.app, 'AXFrontmost', mac.true)
     window = mac.window(first)
+    if not window:
+        raise RuntimeError('Attachment owner window is unavailable')
     try:
         mac.perform(window, 'AXRaise')
     finally:
         mac.release(window)
-    time.sleep(0.3)
+    mac.press(first, 'Attach text…')
+    # Wait for the actual file across list, column and icon panel layouts.
     filename = mac.wait_find(first, attachment.name, search_files=True)
     try:
         mac.double_click(filename)
