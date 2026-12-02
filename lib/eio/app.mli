@@ -421,8 +421,22 @@ val diagnostics : t -> Diagnostics.t
     not mean the native event loop has finished stopping. *)
 val shutdown : t -> unit
 
-(** Ask all live windows before destroying any of them. A denial keeps the
-    application open. New windows are rejected during a pending quit decision. *)
+(** Set the application owner's optional normal-Quit policy. The handler is
+    captured when a quit attempt starts and runs on the UI domain. Its effect
+    can await app-owned work or open a real confirmation window, including when
+    the last window has closed and [run] uses [exit_on_last_window = false].
+    [Keep_open] leaves the app running. [Allow] proceeds to the window decisions.
+    [shutdown] and the default last-window exit bypass this policy. *)
+val set_quit_handler
+  :  t
+  -> (unit -> Gpuio.Window.Close_decision.t Bonsai.Effect.t)
+  -> unit
+
+(** Coalesce normal Quit requests while a decision is pending. After the
+    optional application policy allows, ask all then-live windows before
+    destroying them. A denial leaves the application open. New windows are
+    permitted during the application decision and rejected during the window
+    decisions. Late completions from retired attempts are ignored. *)
 val request_quit : t -> unit
 
 val window_capabilities : t -> Gpuio.Window.Capabilities.t option

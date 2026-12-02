@@ -2901,6 +2901,16 @@
         "examples/window_lifecycle/main.md"
       ],
       "review": "reviewed"
+    },
+    {
+      "sources": [
+        "examples/window_lifecycle/native_quit.ml"
+      ],
+      "role": "test-support",
+      "walkthroughs": [
+        "examples/window_lifecycle/main.md"
+      ],
+      "review": "reviewed"
     }
   ]
 }

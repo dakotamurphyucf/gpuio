@@ -513,5 +513,6 @@ Generated from [coverage.json](coverage.json). Read the [review guide](coverage-
 | Source parts | Role | Walkthrough | Review |
 | --- | --- | --- | --- |
 | [main.ml](window_lifecycle/main.ml) | application-entry | [main.md](window_lifecycle/main.md) | reviewed |
+| [native_quit.ml](window_lifecycle/native_quit.ml) | test-support | [main.md](window_lifecycle/main.md) | reviewed |
 
-443 source files in 273 groups; 273 reviewed, 0 pending.
+444 source files in 274 groups; 274 reviewed, 0 pending.
