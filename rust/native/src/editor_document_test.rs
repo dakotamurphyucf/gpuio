@@ -602,7 +602,7 @@ fn exercise(cx: &mut App, transport: Arc<Transport>) -> impl FnOnce(&mut gpui::A
             .into_iter()
             .any(|event| matches!(
                 event,
-                Event::EditorEvent(_, _, ..) | Event::EditorSearchObserved(_, _, ..)
+                Event::EditorEvent(..) | Event::EditorSearchObserved(..)
             ))
     );
     let placement = document::Attachment {
