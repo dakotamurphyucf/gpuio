@@ -22,6 +22,42 @@ let create component =
   Driver.create window ~start:Time_ns.epoch ~theme:Gpuio.Theme.default component
 ;;
 
+let%expect_test "Bonsai pattern functions project values and switch branches" =
+  let selection = B.Expert.Var.create (Some ("selected", 3)) in
+  let component graph =
+    let open B.Let_syntax in
+    let%sub () = B.return () in
+    let%sub label =
+      match%sub B.Expert.Var.value selection with
+      | Some (name, count) ->
+        let%arr name = name
+        and count = count in
+        Ok (sprintf "%s: %d" name count)
+      | None -> B.return (Error ())
+    in
+    match%arr label with
+    | Ok label -> Gpuio.View.text label
+    | Error () -> Gpuio.View.text "empty"
+  in
+  let driver = create component in
+  let observe_at seconds =
+    cycle driver seconds;
+    let transaction = accept driver |> Option.value_exn in
+    List.iter transaction.operations ~f:(function
+      | Create (_, Text, text, _) | Set_text (_, text) -> print_endline text
+      | _ -> ())
+  in
+  observe_at 0.;
+  B.Expert.Var.set selection None;
+  observe_at 1.;
+  Driver.close driver;
+  [%expect
+    {|
+    selected: 3
+    empty
+    |}]
+;;
+
 let%expect_test "controlled toggles preserve two activations before Bonsai stabilizes" =
   let driver =
     create (fun graph ->

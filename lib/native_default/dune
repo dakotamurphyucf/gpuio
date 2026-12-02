@@ -3,17 +3,7 @@
  (deps
   (sandbox none)
   (env_var CARGO_TARGET_DIR)
-  (source_tree ../../rust)
-  (source_tree ../../vendor/gpui-base)
-  (source_tree ../../vendor/gpui)
-  (source_tree ../../vendor/gpui-macos)
-  (source_tree ../../vendor/gpui-apple)
-  (source_tree ../../vendor/accesskit-macos)
-  (source_tree ../../vendor/accesskit-consumer)
-  (source_tree ../../vendor/taffy)
-  ../../Cargo.toml
-  ../../Cargo.lock
-  ../../rust-toolchain.toml
+  (alias ../../cargo-workspace-inputs)
   ../../scripts/build_native.py)
  (action
   (run python3 ../../scripts/build_native.py %{profile} gpuio-native)))

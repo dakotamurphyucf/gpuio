@@ -12,7 +12,7 @@
       "tag": "v0.17.0",
       "commit": "e929674585a67818734b06e12ea328872d185970",
       "url": "https://github.com/janestreet/bonsai.git",
-      "patch_sha256": "4121a7e06578b9747e42eefb37cb3a363b69d1c34b98080dd90ef0da9b76e98b",
+      "patch_sha256": "694269bb4395acdbde6a6897403ab5865c91dad7d31f10a3a0f809d09248f546",
       "archive_sha256": "11de33880bb22cff4c95966b21c108773255ba8ccb1c46fb1f071eb337a59ab4"
     },
     "virtual_dom": {
@@ -54,7 +54,7 @@
       "tag": "v0.17.0",
       "commit": "cd6d4da39d4d1023241e503689d98f8547868c31",
       "url": "https://github.com/janestreet/ppx_pattern_bind.git",
-      "patch_sha256": "87196e4e6b2d89bde99a1c58883180e990b1aff708175e36d713da6f8a4b419a",
+      "patch_sha256": "a0be61d7f83881ff3a20ab1b46e3738d58bf9506cb926dde7e532407e0b67247",
       "archive_sha256": "0d118897e6e7b32bbf41aef0b367c60d0aab2a41f414bb58d4641044be64d9e0"
     },
     "abstract_algebra": {

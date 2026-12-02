@@ -2,11 +2,12 @@
 
 GPUIO's source-library developer preview is for people building native OCaml
 applications and reporting what works, what breaks and what is missing.
-The first preview's release identity is **`v0.1.0-preview.1`**. Check
-[GitHub Releases](https://github.com/dakotamurphyucf/gpuio/releases) for publication
-status and the exact tagged revision; an unpublished draft is not an available
-release. The [closeout checklist](milestone-07-closeout.md) records its
-qualification scope and remaining work.
+Use [GitHub Releases](https://github.com/dakotamurphyucf/gpuio/releases) to find
+the published tag and its validation bundle. `v0.1.0-preview.2` follows the first
+preview, `v0.1.0-preview.1`, with clean targeted Cargo builds and compatibility
+for additional Bonsai PPX toolchains. The [preview.2 compatibility evidence](evidence/preview-2-compatibility.md)
+records the tested package environments. The [original closeout](milestone-07-closeout.md)
+records the first preview's scope.
 
 ## Try an application
 
@@ -15,11 +16,11 @@ Start with the [prerequisites and isolated toolchain](development.md), then
 the checkout and does not change your default switch. Rust is needed to compile
 the renderer, but ordinary application code uses the OCaml APIs.
 
-Once the release appears on GitHub Releases, clone its tag to reproduce that
+Once `v0.1.0-preview.2` appears on GitHub Releases, clone its tag to build that
 source revision:
 
 ```sh
-git clone --branch v0.1.0-preview.1 --depth 1 https://github.com/dakotamurphyucf/gpuio.git
+git clone --branch v0.1.0-preview.2 --depth 1 https://github.com/dakotamurphyucf/gpuio.git
 cd gpuio
 ./scripts/gpuio bootstrap
 GPUIO_JOBS=2 ./scripts/gpuio build examples/getting_started/main.exe
@@ -44,6 +45,11 @@ GPUIO revision for OCaml packages, native archives and extension packages. There
 is no published upstream opam package or standalone binary SDK implied by this
 preview. Once a prerelease is published, pin its tag or commit instead of depending
 on a moving development branch.
+
+When using a different OCaml package environment, build GPUIO and its vendored
+OCaml packages in that environment, install them into a fresh private prefix,
+and link the consumer against that prefix with the same compiler and package
+versions. Keep a separate build directory and prefix for each environment.
 
 ## What to expect
 

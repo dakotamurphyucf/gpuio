@@ -3,6 +3,13 @@ open Ppxlib
 open Ast_builder.Default
 open Ppx_let_expander
 
+(* Build the same unary case dispatch with the function and match builders
+   shared by the standalone and OChat versions of ppxlib. *)
+let function_of_cases ~loc cases =
+  let argument = gen_symbol ~prefix:"__pattern_syntax" () in
+  pexp_fun ~loc Nolabel None (pvar ~loc argument) (pexp_match ~loc (evar ~loc argument) cases)
+;;
+
 let locality = `global
 
 let pexp_let ~loc rec_ bindings e =
@@ -223,11 +230,11 @@ let project_bound_var ~loc ~modul ~with_location exp ~pat:{ pat; assume_exhausti
   in
   let fn =
     if assume_exhaustive
-    then pexp_function ~loc [ project_the_var ]
+    then function_of_cases ~loc [ project_the_var ]
     else
       with_warning_attribute
         "-11" (* unused case warning *)
-        (pexp_function ~loc [ project_the_var; catch_all_case ~loc ])
+        (function_of_cases ~loc [ project_the_var; catch_all_case ~loc ])
   in
   let fn = constraint_remover#expression fn in
   bind_apply

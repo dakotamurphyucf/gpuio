@@ -376,3 +376,34 @@ index fafe957..f435189 100644
 +    Do not call while a batch still contains unpropagated model changes. *)
 +val release_action_history : _ t -> unit
 +
+diff --git a/ppx_bonsai/src/expander/ppx_bonsai_expander.ml b/ppx_bonsai/src/expander/ppx_bonsai_expander.ml
+index d62342c5..6bd81ad4 100644
+--- a/ppx_bonsai/src/expander/ppx_bonsai_expander.ml
++++ b/ppx_bonsai/src/expander/ppx_bonsai_expander.ml
+@@ -60,7 +60,7 @@ module Sub : Ext = struct
+             happening inside the [switch] call. *)
+          | [] when assume_exhaustive ->
+            let projection_case = case ~lhs ~guard:None ~rhs:(eunit ~loc) in
+-           let fn = pexp_function ~loc [ projection_case ] in
++           let fn = function_of_cases ~loc [ projection_case ] in
+            let rhs =
+              bind_apply
+                ~op_name:Map.name
+@@ -85,7 +85,7 @@ module Sub : Ext = struct
+       [ Labelled "here", Ppx_here_expander.lift_position ~loc:switch_loc
+       ; Labelled "match_", { case_number with pexp_loc = switch_loc }
+       ; Labelled "branches", eint ~loc:switch_loc (List.length case_number_cases - 1)
+-      ; Labelled "with_", pexp_function ~loc:switch_loc case_number_cases
++      ; Labelled "with_", function_of_cases ~loc:switch_loc case_number_cases
+       ]
+   ;;
+ 
+@@ -336,7 +336,7 @@ module Arr : Ext = struct
+       ~with_location
+       ~op_name:name
+       ~arg:expr
+-      ~fn:(pexp_function ~loc cases)
++      ~fn:(function_of_cases ~loc cases)
+       ()
+   ;;
+ end
