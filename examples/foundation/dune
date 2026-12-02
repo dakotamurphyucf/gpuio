@@ -3,10 +3,7 @@
  (deps
   (sandbox none)
   (env_var CARGO_TARGET_DIR)
-  (source_tree ../../rust)
-  ../../Cargo.toml
-  ../../Cargo.lock
-  ../../rust-toolchain.toml
+  (alias ../../cargo-workspace-inputs)
   ../../scripts/build_native.py)
  (action
   (run python3 ../../scripts/build_native.py %{profile})))
