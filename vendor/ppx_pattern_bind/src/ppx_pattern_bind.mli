@@ -1,5 +1,8 @@
 open Ppxlib
 
+(* Build an anonymous function whose argument is matched by these cases. *)
+val function_of_cases : loc:location -> case list -> expression
+
 val replace_variable
   :  f:(label loc -> [ `Remove | `Rename of label ])
   -> pattern

@@ -4,3 +4,48 @@ index e69de29..ba31389 100644
 +++ b/dune
 @@ -0,0 +1 @@
 +(dirs src)
+diff --git a/src/ppx_pattern_bind.ml b/src/ppx_pattern_bind.ml
+index f2276ef9..30aa8fab 100644
+--- a/src/ppx_pattern_bind.ml
++++ b/src/ppx_pattern_bind.ml
+@@ -3,6 +3,13 @@ open Ppxlib
+ open Ast_builder.Default
+ open Ppx_let_expander
+ 
++(* Build the same unary case dispatch with the function and match builders
++   shared by the standalone and OChat versions of ppxlib. *)
++let function_of_cases ~loc cases =
++  let argument = gen_symbol ~prefix:"__pattern_syntax" () in
++  pexp_fun ~loc Nolabel None (pvar ~loc argument) (pexp_match ~loc (evar ~loc argument) cases)
++;;
++
+ let locality = `global
+ 
+ let pexp_let ~loc rec_ bindings e =
+@@ -223,11 +230,11 @@ let project_bound_var ~loc ~modul ~with_location exp ~pat:{ pat; assume_exhausti
+   in
+   let fn =
+     if assume_exhaustive
+-    then pexp_function ~loc [ project_the_var ]
++    then function_of_cases ~loc [ project_the_var ]
+     else
+       with_warning_attribute
+         "-11" (* unused case warning *)
+-        (pexp_function ~loc [ project_the_var; catch_all_case ~loc ])
++        (function_of_cases ~loc [ project_the_var; catch_all_case ~loc ])
+   in
+   let fn = constraint_remover#expression fn in
+   bind_apply
+diff --git a/src/ppx_pattern_bind.mli b/src/ppx_pattern_bind.mli
+index c2bad207..8584872f 100644
+--- a/src/ppx_pattern_bind.mli
++++ b/src/ppx_pattern_bind.mli
+@@ -1,5 +1,8 @@
+ open Ppxlib
+ 
++(* Build an anonymous function whose argument is matched by these cases. *)
++val function_of_cases : loc:location -> case list -> expression
++
+ val replace_variable
+   :  f:(label loc -> [ `Remove | `Rename of label ])
+   -> pattern
