@@ -4,6 +4,7 @@ use gpuio_wayland::{Display, Error, Export};
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
+    net::Shutdown,
     os::unix::net::UnixStream,
     ptr::NonNull,
     thread::JoinHandle,
@@ -135,6 +136,7 @@ fn serve(mut socket: UnixStream, versions: &[u32], value: &str) -> Observed {
 
 struct Fixture {
     connection: Connection,
+    peer_shutdown: UnixStream,
     queue: EventQueue<Host>,
     first: wl_surface::WlSurface,
     second: wl_surface::WlSurface,
@@ -143,6 +145,7 @@ struct Fixture {
 impl Fixture {
     fn new(versions: &'static [u32], value: &'static str) -> Self {
         let (client, server) = UnixStream::pair().unwrap();
+        let peer_shutdown = client.try_clone().unwrap();
         let peer = std::thread::spawn(move || serve(server, versions, value));
         let connection = Connection::from_socket(client).unwrap();
         let mut queue = connection.new_event_queue::<Host>();
@@ -156,6 +159,7 @@ impl Fixture {
         queue.roundtrip(&mut Host).unwrap();
         Self {
             connection,
+            peer_shutdown,
             queue,
             first,
             second,
@@ -192,8 +196,10 @@ impl Fixture {
         // Flush all destructors; a successful host sync proves that dropping the
         // guest did not disconnect the host or destroy its native surfaces.
         self.queue.roundtrip(&mut Host).unwrap();
-        drop(self.queue);
-        drop(self.connection);
+        // The peer can still be writing delete_id after the sync callback wakes
+        // this queue. Signal EOF on its request side and keep the reply side alive
+        // until all replies and destructor observations are complete.
+        self.peer_shutdown.shutdown(Shutdown::Write).unwrap();
         self.peer.join().unwrap()
     }
 }
