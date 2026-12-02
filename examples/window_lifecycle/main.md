@@ -94,7 +94,10 @@ The [native quit fixture](native_quit.ml) runs with
 `App.run ~exit_on_last_window:false` and an app-scoped worker.
 `App.set_quit_handler` opens a focused confirmation window and waits for the
 user's answer. Keep working returns `Keep_open` and dismisses the confirmation.
-Quit application returns `Allow`. The confirmation's window policy then sees
+Closing the confirmation with the native window button also keeps the
+application running. The window scope's teardown settles an otherwise
+unanswered decision once. Quit application returns `Allow`. The confirmation's
+window policy then sees
 `Application_quit` and allows shutdown. The fixture checks that the app scope
 cancels and the worker finalizes exactly once.
 
@@ -109,7 +112,8 @@ The driver creates and reaps its own uniquely named app bundle. It selects the
 workspace's AppKit application menu item, which calls `App.request_quit`,
 and denies that attempt. It closes the remaining workspace, checks there are
 zero windows, then selects the owned Dock item's system Quit twice. Dock Quit
-goes through the AppKit termination delegate. The driver checks that the reopened
-confirmation gets focus, work advances after each denial, and the confirmed
-attempt exits normally. These paths passed on macOS 14.5 arm64. The AX workflow
+goes through the AppKit termination delegate. The driver closes the first
+Dock confirmation with its native close button. It checks that work continues
+after dismissal, a fresh Dock Quit opens a focused confirmation, and explicit
+approval exits normally. These paths passed on macOS 14.5 arm64. The AX workflow
 covers macOS only.

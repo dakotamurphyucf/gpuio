@@ -71,15 +71,29 @@ let run () =
         incr attempts;
         let attempt = !attempts in
         let windowless = (App.diagnostics app).windows = 0 in
+        let settled = ref false in
+        let settle ~source (decision : Gpuio.Window.Close_decision.t) =
+          if not !settled
+          then (
+            settled := true;
+            (match decision with
+             | Keep_open ->
+               incr denied;
+               Eio.traceln
+                 "QUIT_DENIED attempt=%d ticks=%d source=%s"
+                 attempt
+                 !ticks
+                 source
+             | Allow -> ());
+            callback decision)
+        in
         let component window _graph =
           let keep_working =
             E.of_thunk (fun () ->
-              incr denied;
-              Eio.traceln "QUIT_DENIED attempt=%d ticks=%d" attempt !ticks;
-              callback Gpuio.Window.Close_decision.Keep_open;
+              settle ~source:"button" Keep_open;
               App.Window.request_close window)
           in
-          let quit = E.of_thunk (fun () -> callback Gpuio.Window.Close_decision.Allow) in
+          let quit = E.of_thunk (fun () -> settle ~source:"confirm" Allow) in
           Bonsai.Cont.return
             (View.column
                [ View.button "Keep working" ~on_click:keep_working
@@ -94,6 +108,11 @@ let run () =
             ~width:400.
             ~height:220.
             component
+          |> Or_error.ok_exn
+        in
+        let (_ : unit -> unit) =
+          Scope.on_cancel (App.Window.scope confirmation) (fun () ->
+            settle ~source:"dismissal" Keep_open)
           |> Or_error.ok_exn
         in
         App.Window.set_close_handler confirmation (fun reason ->

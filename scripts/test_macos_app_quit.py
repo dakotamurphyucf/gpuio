@@ -108,10 +108,13 @@ def exercise(mac, dock, name, child):
     dock_quit(dock, name)
     wait(lambda: focused(mac, CONFIRMATION), 'focused confirmation from windowless Dock Quit')
     assert window_titles(mac) == {CONFIRMATION}
-    mac.press(CONFIRMATION, 'Keep working')
-    wait(lambda: not window_titles(mac), 'zero windows after Dock denial')
+    with retained(mac, mac.window(CONFIRMATION)) as confirmation:
+        with retained(mac, mac.attr(confirmation, 'AXCloseButton')) as close:
+            assert close, 'The focused confirmation has no native close button'
+            mac.perform(close, 'AXPress')
+    wait(lambda: not window_titles(mac), 'zero windows after closing the Dock confirmation')
     assert child.poll() is None
-    print('DOCK_QUIT_DENIED windowless=true', flush=True)
+    print('DOCK_QUIT_DENIED windowless=true dismissal=native_close_button', flush=True)
 
     dock_quit(dock, name)
     wait(lambda: focused(mac, CONFIRMATION), 'focused confirmation for repeated Dock Quit')
@@ -160,10 +163,10 @@ def main():
                 print(trace, end='')
         attempts = re.findall(r'QUIT_CONFIRM attempt=(\d+) windowless=(\w+) ticks=(\d+)', trace)
         assert [(n, zero) for n, zero, _ in attempts] == [('1', 'false'), ('2', 'true'), ('3', 'true')]
-        denials = dict(re.findall(r'QUIT_DENIED attempt=(\d+) ticks=(\d+)', trace))
-        assert set(denials) == {'1', '2'}
-        assert int(attempts[1][2]) > int(denials['1'])
-        assert int(attempts[2][2]) > int(denials['2'])
+        denials = re.findall(r'QUIT_DENIED attempt=(\d+) ticks=(\d+) source=(\w+)', trace)
+        assert [(n, source) for n, _, source in denials] == [('1', 'button'), ('2', 'dismissal')]
+        assert int(attempts[1][2]) > int(denials[0][1])
+        assert int(attempts[2][2]) > int(denials[1][1])
         assert 'GPUIO_NATIVE_QUIT_OK' in trace
 
 
