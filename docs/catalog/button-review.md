@@ -55,8 +55,9 @@ asynchronous bridge. Pure group geometry and named appearance examples can stay
 in OCaml; native ownership and input policy belong in the existing adapter.
 
 The positive Int64 legacy mask is full. The [button extension](../design/button-content.md)
-introduced mandatory Op69 in paired exact protocol epoch2. The current bridge
-requires epoch3 for MenuButton observations/placement and rejects epochs1–2.
+introduced mandatory Op69 in paired protocol epoch 2. Epoch 3 introduced
+MenuButton observations and placement. The
+[current bridge](../design/bridge-v1.md#exact-version-boundary) requires epoch 7.
 No checkable bit is broadened or sign bit reused. Future wire changes need an
 explicit paired version decision.
 

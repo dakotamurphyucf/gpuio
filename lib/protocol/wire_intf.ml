@@ -23,6 +23,7 @@ module type S = sig
   module Container_query = Container_query_wire
   module Animation_program = Animation_program_wire
   module Document = Document_wire
+  module Editor_document = Editor_document_wire
   module Document_diff = Document_diff_wire
   module Chart = Chart_resource_wire
   module Canvas = Canvas_resource_wire
@@ -108,6 +109,7 @@ module type S = sig
       | Carousel_track
       | Carousel_track_group
       | Split_group
+      | Source_editor
     [@@deriving bin_io, equal, sexp_of]
   end
 
@@ -997,6 +999,7 @@ module type S = sig
       | Set_palette_layout of Node_id.t * Palette_layout_wire.t option
       | Set_palette_observed of Node_id.t * bool
       | Set_icon_transform of Node_id.t * Icon_transform_wire.t option
+      | Set_editor_document of Node_id.t * Editor_document.Handle.t
     [@@deriving bin_io, equal, sexp_of]
   end
 
@@ -1121,6 +1124,7 @@ module type S = sig
           * Palette_command_wire.Command.t
       | Menu_command of
           int64 * Window_id.t * Node_id.t * Handler_id.t * Menu_command_wire.Command.t
+      | Editor_document of int64 * Editor_document.Request.t
     [@@deriving bin_io, equal, sexp_of]
 
     (** Bounded outgoing encoding. Native decoding additionally validates all
@@ -1329,6 +1333,9 @@ module type S = sig
           int64 * Window_id.t * Node_id.t * Handler_id.t * Palette_command_wire.Response.t
       | Menu_result of
           int64 * Window_id.t * Node_id.t * Handler_id.t * Menu_command_wire.Response.t
+      | Editor_document_response of int64 * Editor_document.Response.t
+      | Editor_document_mount_rejected of
+          Window_id.t * int64 * Editor_document.Handle.t * Editor_document.Mount_error.t
     [@@deriving bin_io, equal, sexp_of]
 
     (** Decode one bounded event envelope, requiring full byte consumption and

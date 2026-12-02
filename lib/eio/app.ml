@@ -110,6 +110,7 @@ type t =
   ; mutable closes : Window_id.t Int64.Map.t
   ; mutable frames : (Window_id.t * (revision:int64 -> unit Bonsai.Effect.t)) Int64.Map.t
   ; mutable editors : editor_request Int64.Map.t
+  ; mutable editor_documents : (Wire.Editor_document.Response.t -> unit) Int64.Map.t
   ; mutable palettes : palette_request Int64.Map.t
   ; mutable menus : menu_request Int64.Map.t
   ; mutable sliders : slider_request Int64.Map.t
@@ -159,6 +160,10 @@ and window =
   ; mutable on_change : Native_window.Snapshot.t -> unit Bonsai.Effect.t
   ; mutable on_close :
       Native_window.Close_reason.t -> Native_window.Close_decision.t Bonsai.Effect.t
+  ; mutable on_editor_document_mount_error :
+      Gpuio.Editor_document.Handle.t
+      -> Gpuio.Editor_document.Mount_error.t
+      -> unit Bonsai.Effect.t
   ; mutable close_pending : int64 option
   ; mutable close_requested : bool
   ; mutable close_waiters :
@@ -231,6 +236,7 @@ let diagnostics t : Diagnostics.t =
       + Map.length t.closes
       + Map.length t.frames
       + Map.length t.editors
+      + Map.length t.editor_documents
       + Map.length t.palettes
       + Map.length t.menus
       + Map.length t.sliders
@@ -280,6 +286,55 @@ let set_motion t preference =
 ;;
 
 module Expert = struct
+  let owns_window t window =
+    check t;
+    phys_equal t window.app
+  ;;
+
+  let request_editor_document t request ~complete =
+    check t;
+    let fail error =
+      complete (Wire.Editor_document.Response.Failed error);
+      None
+    in
+    if t.stopping || t.native_closed
+    then fail Closed
+    else if (not t.welcomed) || Map.length t.editors + Map.length t.editor_documents >= 64
+    then fail Busy
+    else if Int64.equal t.correlation Int64.max_value
+    then fail Limit_exceeded
+    else (
+      let id = correlation t in
+      t.editor_documents <- Map.set t.editor_documents ~key:id ~data:complete;
+      queue t (Editor_document (id, request));
+      Some id)
+  ;;
+
+  let editor_document t request =
+    Bonsai.Effect.Expert.of_fun ~f:(fun ~callback ->
+      match request with
+      | Wire.Editor_document.Request.Await_changes _ | Cancel_changes ->
+        callback (Wire.Editor_document.Response.Failed Native_failure)
+      | _ -> ignore (request_editor_document t request ~complete:callback : int64 option))
+  ;;
+
+  let await_editor_document_change t document ~after =
+    Eio.Fiber.check ();
+    let response, resolver = Eio.Promise.create () in
+    let id =
+      request_editor_document
+        t
+        (Await_changes (document, after))
+        ~complete:(Eio.Promise.resolve resolver)
+    in
+    Exn.protect
+      ~f:(fun () -> Eio.Promise.await response)
+      ~finally:(fun () ->
+        Option.iter id ~f:(fun id ->
+          if Map.mem t.editor_documents id && not t.stopping
+          then queue t (Editor_document (id, Cancel_changes))))
+  ;;
+
   let desktop t request =
     Bonsai.Effect.Expert.of_fun ~f:(fun ~callback ->
       check t;
@@ -730,6 +785,11 @@ module Window = struct
     t.on_close <- f
   ;;
 
+  let on_editor_document_mount_error t f =
+    check t.app;
+    t.on_editor_document_mount_error <- f
+  ;;
+
   let snapshot t =
     check t.app;
     t.snapshot
@@ -1153,26 +1213,60 @@ module Window = struct
                , command ))))
     ;;
 
-    let request_editor t snapshot ?invalid_text command =
+    type editor_target =
+      { window : Window_id.t
+      ; node : Node_id.t
+      ; retained : (Gpuio.Key.t * Gpuio.Editor_document.Handle.t) option
+      }
+
+    let editor_target snapshot =
+      { window = Input.Expert.window snapshot
+      ; node = Input.Expert.node snapshot
+      ; retained = None
+      }
+    ;;
+
+    let retained_editor_target ~controller attachment =
+      let module Document = Gpuio.Editor_document in
+      let { Document.Expert.Wire.Attachment.window; node } =
+        Document.Expert.attachment_to_wire attachment
+      in
+      { window
+      ; node
+      ; retained = Some (controller, Document.Attachment.document attachment)
+      }
+    ;;
+
+    let request_editor_at t { window; node; retained } ?invalid_text command =
       Bonsai.Effect.Expert.of_fun ~f:(fun ~callback:complete ->
         check t.app;
         if is_closed t || t.app.stopping
         then complete (Wire.Editor.Result.Failed Closed)
         else if Option.is_some invalid_text
         then complete (Failed (Option.value_exn invalid_text))
-        else if not (Window_id.equal t.id (Input.Expert.window snapshot))
+        else if
+          (not (Window_id.equal t.id window))
+          || Option.exists retained ~f:(fun (controller, document) ->
+            not
+              (Option.exists t.driver ~f:(fun driver ->
+                 Option.exists
+                   (Driver.retained_editor_node driver ~controller ~document)
+                   ~f:(Node_id.equal node))))
         then complete (Failed Stale_editor)
-        else if Map.length t.app.editors >= 64
+        else if Map.length t.app.editors + Map.length t.app.editor_documents >= 64
         then complete (Failed Busy)
         else (
           let request = correlation t.app in
-          let node = Input.Expert.node snapshot in
           t.app.editors
           <- Map.set t.app.editors ~key:request ~data:{ window = t.id; node; complete };
           queue t.app (Editor_command (request, t.id, node, command))))
     ;;
 
-    let editor_command t snapshot command =
+    let request_editor t snapshot ?invalid_text command =
+      request_editor_at t (editor_target snapshot) ?invalid_text command
+    ;;
+
+    let editor_command_at t target command =
       let invalid_text : Wire.Editor.Error.t option =
         match command with
         | Input.Command.Replace { text; _ } ->
@@ -1184,14 +1278,11 @@ module Window = struct
         | Select _ | Focus | Undo | Redo | Submit | Read_snapshot -> None
       in
       Bonsai.Effect.map
-        (request_editor t snapshot ?invalid_text (Input.Expert.command_to_wire command))
+        (request_editor_at t target ?invalid_text (Input.Expert.command_to_wire command))
         ~f:(function
           | Failed error -> Error (Input.Expert.error_of_wire error)
           | Applied value ->
-            Input.Expert.snapshot_of_wire
-              ~window:t.id
-              ~node:(Input.Expert.node snapshot)
-              value
+            Input.Expert.snapshot_of_wire ~window:t.id ~node:target.node value
             |> Result.map_error ~f:(fun _ -> Input.Command_error.Native_failure)
           | Content_hint_status _
           | Viewport _
@@ -1199,6 +1290,14 @@ module Window = struct
           | Search_observed _
           | Search_replaced _
           | Range_bounds _ -> Error Input.Command_error.Native_failure)
+    ;;
+
+    let editor_command t snapshot = editor_command_at t (editor_target snapshot)
+
+    let retained_editor_command t ~controller attachment command =
+      Bonsai.Effect.map
+        (editor_command_at t (retained_editor_target ~controller attachment) command)
+        ~f:(Result.map ~f:ignore)
     ;;
 
     let editor_content_hint_status t snapshot =
@@ -1263,16 +1362,15 @@ module Window = struct
         | Range_bounds _ -> Error Input.Command_error.Native_failure)
     ;;
 
-    let editor_search t snapshot command =
+    let editor_search_at t target command =
       let module S = Input.Search in
+      let node = target.node in
       let invalid_text =
         match S.Expert.expected_stamp command with
         | Some stamp
           when (not (Window_id.equal t.id (S.Expert.stamp_window stamp)))
-               || not
-                    (Node_id.equal
-                       (Input.Expert.node snapshot)
-                       (S.Expert.stamp_node stamp)) -> Some Wire.Editor.Error.Stale_editor
+               || not (Node_id.equal node (S.Expert.stamp_node stamp)) ->
+          Some Wire.Editor.Error.Stale_editor
         | Some _ | None ->
           (match command with
            | S.Command.Replace_current { replacement; _ } | Replace_all { replacement; _ }
@@ -1293,13 +1391,11 @@ module Window = struct
            | Next
            | Previous -> None)
       in
-      let decode_search value =
-        S.Expert.snapshot_of_wire ~window:t.id ~node:(Input.Expert.node snapshot) value
-      in
+      let decode_search value = S.Expert.snapshot_of_wire ~window:t.id ~node value in
       Bonsai.Effect.map
-        (request_editor
+        (request_editor_at
            t
-           snapshot
+           target
            ?invalid_text
            (Search (S.Expert.command_to_wire command)))
         ~f:(function
@@ -1355,10 +1451,7 @@ module Window = struct
                  in
                  let%bind search = decode_search value in
                  let%map editor =
-                   Input.Expert.snapshot_of_wire
-                     ~window:t.id
-                     ~node:(Input.Expert.node snapshot)
-                     editor
+                   Input.Expert.snapshot_of_wire ~window:t.id ~node editor
                  in
                  ( S.Response.Replaced
                      { snapshot = search; count = Int64.to_int_exn count }
@@ -1370,6 +1463,14 @@ module Window = struct
           | Viewport _
           | Viewport_scroll_accepted
           | Range_bounds _ -> Error Input.Command_error.Native_failure)
+    ;;
+
+    let editor_search t snapshot = editor_search_at t (editor_target snapshot)
+
+    let retained_editor_search t ~controller attachment command =
+      Bonsai.Effect.map
+        (editor_search_at t (retained_editor_target ~controller attachment) command)
+        ~f:(Result.map ~f:fst)
     ;;
 
     let editor_scroll_to t snapshot offset =
@@ -1480,6 +1581,7 @@ let open_window_config t ?(theme = Gpuio.Theme.default) config component =
         ; snapshot = None
         ; on_change = (fun _ -> Bonsai.Effect.Ignore)
         ; on_close = (fun _ -> Bonsai.Effect.return Native_window.Close_decision.Allow)
+        ; on_editor_document_mount_error = (fun _ _ -> Bonsai.Effect.Ignore)
         ; close_pending = None
         ; close_requested = false
         ; close_waiters = []
@@ -1552,12 +1654,14 @@ let complete_application_requests t =
   let notification_requests = t.notification_requests in
   let assets = t.assets in
   let documents = t.documents in
+  let editor_documents = t.editor_documents in
   let charts = t.charts in
   let canvases = t.canvases in
   t.desktop_requests <- Int64.Map.empty;
   t.notification_requests <- Int64.Map.empty;
   t.assets <- Int64.Map.empty;
   t.documents <- Int64.Map.empty;
+  t.editor_documents <- Int64.Map.empty;
   t.charts <- Int64.Map.empty;
   t.canvases <- Int64.Map.empty;
   finish_cleanup (fun attempt ->
@@ -1569,6 +1673,8 @@ let complete_application_requests t =
       attempt (fun () -> complete (Wire.Asset.Response.Failed Closed)));
     Map.iter documents ~f:(fun complete ->
       attempt (fun () -> complete (Wire.Document.Response.Failed Closed)));
+    Map.iter editor_documents ~f:(fun complete ->
+      attempt (fun () -> complete (Wire.Editor_document.Response.Failed Closed)));
     Map.iter charts ~f:(fun complete ->
       attempt (fun () -> complete (Wire.Chart.Response.Failed Closed)));
     Map.iter canvases ~f:(fun complete ->
@@ -1685,6 +1791,21 @@ let process t = function
         Option.iter window.driver ~f:(fun driver ->
           Driver.acknowledge driver ~revision |> Or_error.ok_exn));
     Inbox.wake t.inbox
+  | Editor_document_mount_rejected (id, revision, document, reason) ->
+    if not t.stopping
+    then
+      Option.iter (find_window t id) ~f:(fun window ->
+        if not (Window.is_closed window)
+        then (
+          let driver = Option.value_exn window.driver in
+          Driver.reject_editor_placement driver ~revision ~document |> Or_error.ok_exn;
+          let document =
+            Gpuio.Editor_document.Expert.handle_of_wire document |> Or_error.ok_exn
+          in
+          let reason = Gpuio.Editor_document.Expert.mount_error_of_wire reason in
+          Bonsai.Effect.Expert.handle
+            (window.on_editor_document_mount_error document reason);
+          Inbox.wake t.inbox))
   | Canvas_event (id, _, _, _, source, scene_revision, scene_generation, observation) as
     event ->
     if
@@ -1823,6 +1944,13 @@ let process t = function
      | Some complete ->
        t.documents <- Map.remove t.documents request;
        complete (if t.stopping then Wire.Document.Response.Failed Closed else response))
+  | Editor_document_response (request, response) ->
+    (match Map.find t.editor_documents request with
+     | None -> ()
+     | Some complete ->
+       t.editor_documents <- Map.remove t.editor_documents request;
+       complete
+         (if t.stopping then Wire.Editor_document.Response.Failed Closed else response))
   | Asset_response (request, response) ->
     (match Map.find t.assets request with
      | None -> ()
@@ -2196,6 +2324,10 @@ let process t = function
     let complete = Map.find_exn t.documents request in
     t.documents <- Map.remove t.documents request;
     complete (Wire.Document.Response.Failed Native_failure)
+  | Failed (request, _) when Map.mem t.editor_documents request ->
+    let complete = Map.find_exn t.editor_documents request in
+    t.editor_documents <- Map.remove t.editor_documents request;
+    complete (Wire.Editor_document.Response.Failed Native_failure)
   | Failed (_, code) | Rejected (_, _, code) -> Error.raise (native_error code)
   | Overloaded _ -> failwith "native input mailbox overloaded"
   | Stopped ->
@@ -2333,7 +2465,10 @@ let step ?(submit = Gpuio_native.submit) t =
       Map.iter t.windows ~f:(fun window ->
         match window.phase, window.driver with
         | Open, Some driver when not t.stopping ->
-          Driver.cycle driver ~now |> Or_error.ok_exn;
+          Driver.cycle driver ~now ~on_duplicate_editor_document:(fun document ->
+            Bonsai.Effect.Expert.handle
+              (window.on_editor_document_mount_error document Already_mounted))
+          |> Or_error.ok_exn;
           if (not t.stopping) && not (Window.is_closed window)
           then
             Option.iter (Driver.next_message driver) ~f:(fun message ->
@@ -2359,6 +2494,7 @@ let create_runtime ~document_defaults ~native ~inbox ~scope ~now ~motion ~deskto
   ; closes = Int64.Map.empty
   ; frames = Int64.Map.empty
   ; editors = Int64.Map.empty
+  ; editor_documents = Int64.Map.empty
   ; sliders = Int64.Map.empty
   ; number_inputs = Int64.Map.empty
   ; otp_inputs = Int64.Map.empty

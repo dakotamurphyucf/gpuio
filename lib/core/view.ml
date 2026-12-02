@@ -8,6 +8,7 @@ module Kind = struct
     | Button
     | Input
     | Textarea
+    | Source_editor
     | Checkbox
     | Switch
     | Radio_group
@@ -100,10 +101,12 @@ end
 type 'action editor_callback =
   | Editor_events of (Text_input.Event.t -> 'action)
   | Picker_query
+  | Retained_source
 
 type 'action editor =
   { controller : Key.t
   ; config : Text_input.Config.t
+  ; document : Editor_document.Handle.t option
   ; frame : Input_frame.t option
   ; on_event : 'action editor_callback
   }
@@ -536,6 +539,7 @@ let with_accessibility t accessibility =
       , None
       , ( Input
         | Textarea
+        | Source_editor
         | Combobox
         | Checkbox
         | Switch
@@ -586,6 +590,7 @@ let with_accessibility t accessibility =
         | Command_button
         | Input
         | Textarea
+        | Source_editor
         | Combobox
         | Checkbox
         | Switch
@@ -1741,7 +1746,7 @@ let editor_menu
       child
   =
   match child.kind, child.editor with
-  | (Input | Textarea), Some _ ->
+  | (Input | Textarea | Source_editor), Some _ ->
     let key = Option.first_some key child.key in
     let menu = context_menu ?appearance ~menu:(Editor_menu.Expert.menu config) child in
     let menu =
@@ -2724,11 +2729,12 @@ let grid ?key ?style ~columns children =
   else Ok (container ?key ?style [ Display Grid; Grid_columns columns ] children)
 ;;
 
-let text_input
+let editor_view
       ?(style = Style.empty)
-      ?(initial_text = "")
+      ~initial_text
       ~controller
       ~config
+      ~document
       ~on_event
       ()
   =
@@ -2740,6 +2746,7 @@ let text_input
     match Text_input.Config.mode config with
     | Single_line -> Kind.Input
     | Multiline -> Textarea
+    | Source_code -> Source_editor
   in
   { key = Some controller
   ; structural_key = None
@@ -2753,7 +2760,7 @@ let text_input
   ; style
   ; on_hover = None
   ; on_click = None
-  ; editor = Some { controller; config; frame = None; on_event = Editor_events on_event }
+  ; editor = Some { controller; config; document; frame = None; on_event }
   ; choice = None
   ; combobox = None
   ; choice_picker = None
@@ -2812,6 +2819,31 @@ let text_input
   ; control = None
   ; children = []
   }
+;;
+
+let text_input ?style ?(initial_text = "") ~controller ~config ~on_event () =
+  editor_view
+    ?style
+    ~initial_text
+    ~controller
+    ~config
+    ~document:None
+    ~on_event:(Editor_events on_event)
+    ()
+;;
+
+let retained_source_editor ?style ~controller ~config ~document () =
+  if not (Text_input.Mode.equal (Text_input.Config.mode config) Source_code)
+  then Or_error.error_string "retained documents require source editor configuration"
+  else
+    editor_view
+      ?style
+      ~initial_text:""
+      ~controller
+      ~config
+      ~document:(Some document)
+      ~on_event:Retained_source
+      ()
 ;;
 
 let radio_group ?key ?(style = Style.empty) ?appearance ?tab_order ~config ~on_select () =
@@ -3415,6 +3447,7 @@ let choice_picker ?key ?style ~on_event description =
             Some
               { controller = Choice_picker.Query.controller query
               ; config = editor_config
+              ; document = None
               ; frame = None
               ; on_event = Picker_query
               }
@@ -3820,6 +3853,8 @@ let toast_stack ?key ?(style = Style.empty) ?(config = Toast.Stack.default) item
 ;;
 
 module Expert = struct
+  let retained_source_editor = retained_source_editor
+
   type nonrec 'action table = 'action table =
     { source_key : Key.t option
     ; config : Table.Config.t
@@ -4173,10 +4208,12 @@ module Expert = struct
   type nonrec 'action editor_callback = 'action editor_callback =
     | Editor_events of (Text_input.Event.t -> 'action)
     | Picker_query
+    | Retained_source
 
   type nonrec 'action editor = 'action editor =
     { controller : Key.t
     ; config : Text_input.Config.t
+    ; document : Editor_document.Handle.t option
     ; frame : Input_frame.t option
     ; on_event : 'action editor_callback
     }

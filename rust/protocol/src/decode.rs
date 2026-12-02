@@ -34,6 +34,7 @@ pub use text_shimmer::decode_text_shimmer_config;
 mod highlight;
 pub use highlight::{decode_highlight_config, decode_highlight_observation};
 mod document_diff;
+mod editor_document;
 pub use document_diff::{decode_document_diff_config, decode_document_diff_event};
 mod accessibility;
 mod chart_appearance;
@@ -1227,6 +1228,7 @@ impl Decoder<'_> {
                     54 => Kind::CarouselTrack,
                     55 => Kind::CarouselTrackGroup,
                     56 => Kind::SplitGroup,
+                    57 => Kind::SourceEditor,
                     _ => return Err(DecodeError::Malformed),
                 };
                 Op::Create(id, kind, self.text()?, self.handler()?)
@@ -1382,6 +1384,7 @@ impl Decoder<'_> {
             125 => Op::SetPaletteOptions(self.node()?, self.option(Self::palette_options)?),
             126 => Op::SetPaletteLayout(self.node()?, self.option(Self::palette_layout)?),
             127 => Op::SetPaletteObserved(self.node()?, self.boolean()?),
+            129 => Op::SetEditorDocument(self.node()?, self.editor_document_handle()?),
             128 => Op::SetIconTransform(
                 self.node()?,
                 self.option(|d| {
@@ -1821,6 +1824,13 @@ pub fn decode(bytes: &[u8]) -> Result<Message, DecodeError> {
     }
     let d = &mut Decoder(Cursor::new(bytes));
     let value = match d.tag()? {
+        24 => {
+            let correlation = d.int()?;
+            if correlation <= 0 {
+                return Err(DecodeError::Malformed);
+            }
+            Message::EditorDocument(correlation, d.editor_document_request()?)
+        }
         23 => {
             use crate::menu_command::{Command, Position};
             let correlation = d.int()?;

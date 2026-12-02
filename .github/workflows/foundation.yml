@@ -122,6 +122,11 @@ jobs:
       - name: OCaml and Rust tests
         id: unit_tests
         run: ./scripts/gpuio test 2>&1 | tee .cache/ci/tests.log
+      - name: Linux multi-file sample build and pure tests
+        if: runner.os == 'Linux'
+        run: |
+          ./scripts/gpuio build examples/text_input/main.exe examples/multi_file_editor/main.exe \
+            @examples/multi_file_editor/test/runtest 2>&1 | tee .cache/ci/linux-editor-build-tests.log
       - name: macOS AppKit scroll phase conversion (no window)
         if: runner.os == 'macOS'
         run: python3 scripts/test_macos_scroll_phases.py --output .cache/ci/scroll-phases
@@ -272,6 +277,9 @@ jobs:
           ./scripts/gpuio exec cargo test --locked -p gpuio-native --features native-tests --test native_animation --test native_animation_program --test native_presentation --test native_slider --test native_number_input --test native_otp_input --test native_calendar --test native_color_input --test native_drag_drop --test native_file_dialog --no-run
           ./scripts/gpuio exec cargo clippy --locked -p gpuio-native --features native-tests --all-targets -- -D warnings
           ./scripts/gpuio exec cargo test --locked -p gpuio-native --features native-image-tests --test native_images --test native_text_shimmer_paint --test native_text_shimmer_clock --test native_text_shimmer_view --test native_styled_text --test native_border_style --test native_aspect_ratio --test native_grid_location --test native_opacity_factor --test native_link --test native_highlight_paint --test native_highlight_view --test native_highlight_document --test native_image_views --test native_container_query --test native_presentation --test native_slider --test native_number_input --test native_otp_input --test native_calendar --test native_color_input --no-run
+          if [ "$RUNNER_OS" = macOS ]; then
+            ./scripts/gpuio exec cargo test --locked -p gpuio-native --features native-image-tests --test native_editor --no-run
+          fi
           ./scripts/gpuio exec cargo clippy --locked -p gpuio-native --features native-image-tests --all-targets -- -D warnings
           ./scripts/gpuio exec cargo test --locked -p gpuio-native --features native-canvas-tests --test native_canvas --test native_canvas_view --test native_canvas_input --test native_chart_paint --test native_chart_labels --test native_chart_view --test native_chart_input --test native_chart_inspection --no-run
           ./scripts/gpuio exec cargo clippy --locked -p gpuio-native --features native-canvas-tests --all-targets -- -D warnings
@@ -281,6 +289,13 @@ jobs:
       - name: Independent default-backend starter consumer
         id: starter-consumer
         run: python3 scripts/test_extension_consumer.py --cleanup --example getting_started 2>&1 | tee .cache/ci/starter-consumer.log
+      - name: Independent multi-file editor consumer
+        id: multi-file-editor-consumer
+        timeout-minutes: 5
+        run: |
+          extra=()
+          if [ "$RUNNER_OS" = macOS ]; then extra+=(--run); fi
+          python3 scripts/test_extension_consumer.py --cleanup --example multi_file_editor "${extra[@]}" 2>&1 | tee .cache/ci/multi-file-editor-consumer.log
       - name: Independent native extension consumer
         id: extension-consumer
         run: python3 scripts/test_extension_consumer.py --cleanup 2>&1 | tee .cache/ci/extension-consumer.log
@@ -878,6 +893,8 @@ jobs:
         run: |
           python3 -c 'import subprocess; subprocess.run(["./scripts/gpuio", "exec", "cargo", "test", "--locked", "-p", "gpuio-native", "--features", "native-tests", "--test", "native_editor"], check=True, timeout=90)' 2>&1 | tee .cache/ci/macos-editor-native.log
           python3 -c 'import subprocess; subprocess.run(["_build/default/examples/text_input/main.exe", "--self-test"], check=True, timeout=90)' 2>&1 | tee .cache/ci/macos-editor-public.log
+          python3 -c 'import subprocess; subprocess.run(["./scripts/gpuio", "exec", "cargo", "test", "--locked", "-p", "gpuio-native", "--features", "native-image-tests", "--test", "native_editor", "--", "--retained-background"], check=True, timeout=90)' 2>&1 | tee .cache/ci/macos-retained-editor-native.log
+          python3 -c 'import subprocess; subprocess.run(["_build/default/examples/text_input/main.exe", "--retained-document-self-test"], check=True, timeout=90)' 2>&1 | tee .cache/ci/macos-retained-editor-public.log
       - name: macOS native smoke
         if: runner.os == 'macOS' && !cancelled() && steps.native-ui-build.outcome == 'success' && steps.extension-consumer.outcome == 'success'
         run: |
@@ -908,11 +925,28 @@ jobs:
           result = {"required": False, "deferred_acceptance": "OCH-47",
                     "x11": os.environ["GPUIO_X11_OUTCOME"],
                     "wayland": os.environ["GPUIO_WAYLAND_OUTCOME"]}
-          Path(".cache/ci").mkdir(parents=True, exist_ok=True)
-          Path(".cache/ci/linux-gui-status.json").write_text(json.dumps(result, indent=2) + "\n")
+          report_dir = Path(".cache/ci")
+          report_dir.mkdir(parents=True, exist_ok=True)
+          editor = {}
+          for backend in ("x11", "wayland"):
+              editor[backend] = {}
+              for probe in ("sample", "retained-public", "retained-native"):
+                  path = report_dir / "linux-editor" / backend / f"{probe}.exit-status"
+                  recorded = path.read_text().strip() if path.is_file() else "not_run"
+                  if recorded in ("not_run", "incomplete"):
+                      status, outcome = None, recorded
+                  else:
+                      status = int(recorded)
+                      outcome = "success" if status == 0 else "failure"
+                  editor[backend][probe] = {"outcome": outcome, "exit_status": status}
+          result["retained_editor"] = editor
+          (report_dir / "linux-gui-status.json").write_text(json.dumps(result, indent=2) + "\n")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
               summary.write("Linux GUI checks are informational; full acceptance is tracked in OCH-47.\n\n")
               summary.write(f"X11: {result['x11']}; Wayland: {result['wayland']}\n")
+              for backend, probes in editor.items():
+                  outcomes = ", ".join(f"{probe}: {receipt['outcome']}" for probe, receipt in probes.items())
+                  summary.write(f"- {backend} editor probes: {outcomes}\n")
           PY
       # Preview CI distinguishes fully delivered zero-time callbacks from errors.
       # This does not qualify timing or waive physical core-workload measurements.

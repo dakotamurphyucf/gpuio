@@ -1,0 +1,11 @@
+(library
+ (name gpuio_editor_document_tests)
+ (libraries core gpuio gpuio.protocol eio_main)
+ (inline_tests
+  (deps
+   (sandbox preserve_file_kind)
+   editor-document-values.hex))
+ (preprocess
+  (pps ppx_jane)))
+
+(copy_files ../fixtures/editor-document-values.hex)

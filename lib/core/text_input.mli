@@ -6,6 +6,8 @@ module Mode : sig
   type t =
     | Single_line
     | Multiline
+    | Source_code
+    (** Native source editor with line numbers, horizontal scrolling and indentation. *)
   [@@deriving equal, sexp_of]
 end
 
@@ -33,6 +35,12 @@ module Search = Editor_search
 module Config : sig
   type t [@@deriving equal, sexp_of]
 
+  (** [Source_code] fills the viewport assigned by the caller. Enter inserts a
+      newline. Editable source editors use Tab and Shift+Tab for indentation.
+      Control+Tab and Control+Shift+Tab move focus. Set [searchable] to enable
+      native find/replace. Line numbers and a monospace font are supplied by the
+      native editor. Source editors do not accept textarea layout, row sizing,
+      content hints, clear-on-Escape, or submit-on-Enter configuration. *)
   val create
     :  ?privacy:Privacy.t
     -> ?content_hint:Content_hint.t
@@ -76,10 +84,11 @@ module Config : sig
       one undoable clear, subject to the current format/filter, and consumes the
       action. Composition takes precedence: the first Escape only ends the mark.
       Empty, read-only and disabled fields retain ordinary Escape propagation.
-      Both input modes are supported; picker query slots own Escape separately. *)
+      Single-line and multiline inputs support clearing. Picker query slots
+      handle Escape separately. *)
   val clear_on_escape : t -> bool
 
-  (** Opt-in ordinary multiline search, default false. Disabling closes the
+  (** Opt-in multiline or source editor search, default false. Disabling closes the
       native session and preserves the query, draft, selection and history. *)
   val searchable : t -> bool
 end

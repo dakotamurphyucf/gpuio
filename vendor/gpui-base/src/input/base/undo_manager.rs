@@ -43,6 +43,12 @@ struct PendingTransaction {
     auto_closed_pairs_after: Option<AutoClosedPairs>,
 }
 
+impl PendingTransaction {
+    fn will_commit(&self) -> bool {
+        !self.bridge_discarded && !is_noop_batch(&self.changes)
+    }
+}
+
 /// One transaction handed back to be replayed, with the cursors to restore
 /// once the changes have been applied.
 pub(crate) struct Replay {
@@ -248,8 +254,7 @@ impl UndoManager {
         };
         // A composition that ends where it started (typed then canceled) leaves
         // the document untouched and must not become an undo entry.
-        if pending.bridge_discarded || pending.changes.is_empty() || is_noop_batch(&pending.changes)
-        {
+        if !pending.will_commit() {
             return;
         }
         self.push_batch(pending.changes, pending.intent);
@@ -279,16 +284,7 @@ impl UndoManager {
         }
 
         self.redo_transactions.clear();
-        let can_coalesce = !self.coalescing_boundary
-            && intent != EditIntent::Atomic
-            && self.undo_transactions.last().is_some_and(|previous| {
-                previous.intent == intent
-                    && previous.last_batch_len == changes.len()
-                    && previous.changes.len() + changes.len() <= MAX_CHANGES_PER_TRANSACTION
-                    && is_adjacent_batch(intent, previous.trailing_batch(), &changes)
-            });
-
-        if can_coalesce {
+        if self.can_coalesce(intent, &changes) {
             let previous = self
                 .undo_transactions
                 .last_mut()
@@ -313,6 +309,17 @@ impl UndoManager {
         });
         self.coalescing_boundary = intent == EditIntent::Atomic;
         self.enforce_bridge_budget();
+    }
+
+    fn can_coalesce(&self, intent: EditIntent, changes: &[Change]) -> bool {
+        !self.coalescing_boundary
+            && intent != EditIntent::Atomic
+            && self.undo_transactions.last().is_some_and(|previous| {
+                previous.intent == intent
+                    && previous.last_batch_len == changes.len()
+                    && previous.changes.len() + changes.len() <= MAX_CHANGES_PER_TRANSACTION
+                    && is_adjacent_batch(intent, previous.trailing_batch(), changes)
+            })
     }
 
     /// Record the cursors around the transaction being built, or around the
@@ -418,6 +425,38 @@ impl UndoManager {
         self.pending = None;
         self.pending_intent = None;
         self.coalescing_boundary = false;
+    }
+
+    /// Count the changes that would replay after committing pending history,
+    /// without closing the bracket or transferring ownership of either stack.
+    pub(super) fn undo_fits(&self, available: u64) -> bool {
+        let committed = self
+            .undo_transactions
+            .last()
+            .map_or(0, |entry| entry.changes.len());
+        let changes = match self
+            .pending
+            .as_ref()
+            .filter(|pending| pending.will_commit())
+        {
+            Some(pending) if self.can_coalesce(pending.intent, &pending.changes) => {
+                committed + pending.changes.len()
+            }
+            Some(pending) => pending.changes.len(),
+            None => committed,
+        };
+        changes as u64 <= available
+    }
+
+    pub(super) fn redo_fits(&self, available: u64) -> bool {
+        // A pending edit that would commit clears the redo stack.
+        self.pending
+            .as_ref()
+            .is_some_and(PendingTransaction::will_commit)
+            || self
+                .redo_transactions
+                .last()
+                .is_none_or(|entry| entry.changes.len() as u64 <= available)
     }
 
     pub(super) fn undo(&mut self) -> Option<Replay> {
@@ -609,6 +648,23 @@ mod tests {
 
         assert_eq!(manager.undo().unwrap().changes.len(), 4);
         assert!(manager.undo().is_none());
+    }
+
+    #[test]
+    fn revision_preflight_keeps_pending_history_and_accounts_for_coalescing() {
+        let mut manager = UndoManager::new();
+        manager.record_transaction(typing_change(0, "a"), EditIntent::Typing);
+        manager.begin_transaction_with(EditIntent::Typing);
+        manager.record_transaction(typing_change(1, "b"), EditIntent::Typing);
+        assert!(!manager.undo_fits(1));
+        assert!(manager.undo_fits(2));
+        assert_eq!(manager.undo_count(), 1);
+        assert!(manager.has_open_transaction());
+        assert_eq!(manager.undo().unwrap().changes.len(), 2);
+        assert!(!manager.redo_fits(1));
+        assert!(manager.redo_fits(2));
+        assert!(!manager.has_undos());
+        assert_eq!(manager.redo().unwrap().changes.len(), 2);
     }
 
     #[test]

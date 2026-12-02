@@ -1,8 +1,9 @@
 # Reading the native editor application
 
-[main.ml](main.ml) demonstrates a native single-line field and multiline composer
-in two separate windows. In ordinary launch you type, select, undo/redo and submit;
-the label records the last submission. The long middle section is an optional
+[main.ml](main.ml) demonstrates a native single-line field, multiline composer,
+and source editor in separate windows. In ordinary launch you type, select and
+undo/redo. In the two message controls the label records the last submission.
+The long middle section is an optional
 command regression test, not additional interactive buttons. The
 [README](README.md) gives build/run and native-test commands. No external assets
 or network service are needed. Use the isolated toolchain in the
@@ -22,15 +23,16 @@ the reactive and effect syntax. The smaller
 `Gpuio.Text_input`, and `Controller` is its window-scoped Eio/Bonsai adapter. A
 Bonsai graph is the persistent computation structure; a reactive value changes
 as state or observations change. `component ~self_test ~completed ~mode window
-graph` allocates three application states with `B.state`: `submission` starts
-“Press Enter to submit”, `shown` starts true, and `mount_text` starts empty with
-explicit `String.equal` equality. Each state call returns the reactive value and
+graph` allocates three application states with `B.state`. `submission` starts
+with the mode’s keyboard hint, `shown` starts true, and `mount_text` starts with
+the sample source in ordinary source mode or empty in the other cases. The
+`mount_text` state uses explicit `String.equal` equality. Each state call returns the reactive value and
 a setter producing an effect. The local `started` and `submissions` refs are
 per-component bookkeeping for the test, not native editing state; `completed` is
-shared by the launcher to count both finished tests.
+shared by the launcher to count completed tests across all three windows.
 
-`Input.Config.create` validates the requested `Single_line` or `Multiline` mode,
-label and placeholder. `~auto_focus:(not self_test)` prevents test auto-focus.
+`Input.Config.create` validates the requested `Single_line`, `Multiline`, or
+`Source_code` mode with its label and placeholder. `~auto_focus:(not self_test)` prevents test auto-focus.
 The immutable configuration becomes reactive via `B.return config` when passed
 to `Controller.create`. `on_submit` is also reactive because it depends on the
 current setter:
@@ -57,7 +59,8 @@ placement. Rust owns the draft, selection, IME composition and undo history.
 Bonsai owns the application label and whether the editor is shown. The final
 `let%arr` derives `View.column`: submission text, `Controller.view` when `shown`,
 and a Close button. The editor is 400 logical pixels wide with padding and a
-border built using validated `Style`/`Length`/`Color` APIs. Its `~initial_text`
+border built using validated `Style`/`Length`/`Color` APIs. The source editor
+also specifies a 160-pixel height to bound its scrollable viewport. Its `~initial_text`
 value is a seed for the next native mount. Changing `mount_text` does **not**
 replace a live draft. To edit live text, issue an explicit controller command.
 Place a controller's view only once; duplicate native placement is rejected.
@@ -68,10 +71,13 @@ asynchronously to the OCaml controller. At submission, native code captures the
 exact current text/revision and sends a submission event. `on_submit` extracts
 “Hello”, records it in the test list and requests `submission = "Submitted:
 Hello"`. Bonsai derives a new view and GPUIO submits it for native rendering.
-This application leaves the editor draft intact: observation and label updates
-are not clearing commands. In the composer, Shift+Enter inserts a newline;
-Tab/Shift+Tab navigate controls. An accepted transaction or command reply is
-not evidence that a physical frame or an IME candidate panel was presented.
+The submission updates the label and leaves the editor draft in place. In the
+composer, Shift+Enter inserts a newline, and
+Tab/Shift+Tab navigate controls. In the source editor, Enter inserts a newline
+and native Tab/Shift+Tab indent and outdent. Control+Tab or Control+Shift+Tab
+moves focus out of the editor. Source mode supplies line numbers, monospace
+text and horizontal scrolling. Set `searchable` when native find/replace is
+needed.
 
 The [value interface](../../lib/core/text_input.mli) defines abstract revisions,
 snapshots, submissions and typed command errors. `Selection` uses **UTF-8 byte
@@ -89,10 +95,10 @@ From the repository root, after building:
 _build/default/examples/text_input/main.exe --self-test
 ```
 
-This opens two background-requested windows (`~focus:false`), disables auto-focus,
-runs asynchronous native commands and closes both. It is command/lifecycle
-validation; it does not substitute for real foreground typing, candidate-panel
-or VoiceOver testing. Success prints `GPUIO_EDITOR_PUBLIC_OK` and its scenario
+This opens three background-requested windows (`~focus:false`), disables auto-focus,
+runs asynchronous native commands and closes each window. The separate Rust
+test covers foreground native keyboard, clipboard and text-client callbacks.
+Success prints `GPUIO_EDITOR_PUBLIC_OK` and its scenario
 summary. Assertions and `expect` deliberately fail the diagnostic on unexpected
 results; application code should instead handle `Command_error.t` explicitly.
 
@@ -146,7 +152,7 @@ own controller subscriptions and pending command cleanup. Both the Close button
 and diagnostic use `App.Window.close`, a force-close that cancels the window
 scope; use `request_close` with a decision handler for unsaved-draft confirmation.
 When the last window closes, the default runner exits, and self-test checks that
-both components completed. Read the [application contract](../../lib/eio/app.mli)
+all three components completed. Read the [application contract](../../lib/eio/app.mli)
 for ownership, shutdown and propagation of callback failures.
 
 To make a submitted message clear after application acceptance, extend

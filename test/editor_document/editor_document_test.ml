@@ -1,0 +1,231 @@
+open Core
+module Document = Gpuio.Editor_document
+module Wire = Gpuio_protocol.Editor_document_wire
+
+let ok = Or_error.ok_exn
+let document : Wire.Handle.t = { id = "doc"; incarnation = 2L }
+let guard : Wire.Guard.t = { document; revision = 7L; checkpoint = 3L }
+
+let snapshot : Wire.Snapshot.t =
+  { guard
+  ; text = "aλ"
+  ; selection = { anchor = 3L; head = 1L }
+  ; composition = None
+  ; status = Dirty
+  ; backing = Version "v1"
+  ; attachment = None
+  }
+;;
+
+let%expect_test "validated bytes and typed document fences" =
+  let print result = print_s [%sexp (Result.is_ok result : bool)] in
+  print (Document.Id.of_string (String.make 256 'x'));
+  print (Document.Id.of_string (String.make 257 'x'));
+  print (Document.Id.of_string "bad\000id");
+  print (Document.Backing.Version.of_string "\255");
+  print (Document.Contents.of_string (String.make Gpuio.Text_input.max_text_bytes 'x'));
+  print
+    (Document.Contents.of_string (String.make (Gpuio.Text_input.max_text_bytes + 1) 'x'));
+  let value = Document.Expert.snapshot_of_wire snapshot |> ok in
+  let observed_guard = Document.Snapshot.guard value in
+  assert (Wire.Guard.equal guard (Document.Expert.guard_to_wire observed_guard));
+  assert (Document.Status.equal (Document.Snapshot.status value) Dirty);
+  assert (String.equal (Document.Snapshot.contents value |> Document.Contents.text) "aλ");
+  let selection = Document.Snapshot.selection value in
+  print_s
+    [%sexp
+      (Gpuio.Text_input.Selection.anchor selection : int)
+    , (Gpuio.Text_input.Selection.head selection : int)];
+  print
+    (Document.Expert.snapshot_of_wire
+       { snapshot with selection = { anchor = 2L; head = 1L } });
+  print
+    (Document.Expert.snapshot_of_wire
+       { snapshot with status = Clean; backing = Unbacked });
+  print (Document.Expert.snapshot_of_wire { snapshot with status = Composing });
+  print (Document.Expert.handle_of_wire { document with incarnation = 0L });
+  print
+    (Document.Expert.save_of_wire
+       { guard; sequence = 0L; text = "aλ"; backing = Version "v1" });
+  [%expect
+    {|
+    true
+    false
+    false
+    false
+    true
+    false
+    (3 1)
+    false
+    false
+    false
+    false
+    false
+    |}]
+;;
+
+let hex buffer =
+  buffer
+  |> Bigstring.to_string
+  |> String.to_list
+  |> List.map ~f:(fun character -> sprintf "%02x" (Char.to_int character))
+  |> String.concat
+;;
+
+let%expect_test "document request and response values match paired fixtures" =
+  let request value =
+    Bin_prot.Utils.bin_dump [%bin_writer: Wire.Request.t] value |> hex
+  in
+  let response value =
+    Bin_prot.Utils.bin_dump [%bin_writer: Wire.Response.t] value |> hex
+  in
+  let target : Wire.Target.t =
+    { document
+    ; attachment =
+        { window = Gpuio_protocol.Window_id.create ~slot:0L ~generation:1L |> ok
+        ; node = Gpuio_protocol.Node_id.create ~slot:1L ~generation:2L |> ok
+        }
+    ; revision = 7L
+    }
+  in
+  let actual =
+    [ request (Reload (guard, Discard_local, "λ", "v2"))
+    ; request (Acknowledge_save (document, 9L, Persisted "v2"))
+    ; request (Acknowledge_save (document, 9L, Conflict))
+    ; request (Acknowledge_save (document, 9L, Failed))
+    ; response (Save_acknowledged Saved_current)
+    ; response (Save_acknowledged Saved_earlier)
+    ; response (Save_acknowledged Conflict_recorded)
+    ; response (Save_acknowledged Failure_recorded)
+    ; response (Snapshot snapshot)
+    ; request
+        (Edit
+           ( target
+           , [ { start = 0L; end_ = 1L; replacement = "λ" }
+             ; { start = 3L; end_ = 3L; replacement = "!" }
+             ]
+           , { anchor = 4L; head = 2L } ))
+    ; request (Navigate (target, Reveal, { anchor = 3L; head = 1L }))
+    ; response (Failed Stale_revision)
+    ; response (Failed Invalid_range)
+    ; response (Failed Invalid_selection)
+    ; response (Failed Not_editable)
+    ; response (Failed View_hidden)
+    ; request (Await_changes (document, 7L))
+    ; request Cancel_changes
+    ; response (Revision_advanced 8L)
+    ; response Resnapshot_required
+    ; response Changes_cancelled
+    ; request
+        (Set_highlights
+           (target, Semantic, [ { start = 2L; end_ = 4L; foreground = 0x11_22_33L } ]))
+    ; request (Set_highlights (target, Lexical, []))
+    ; response Highlights_set
+    ]
+  in
+  Eio_main.run (fun env ->
+    let expected =
+      Eio.Path.load Eio.Path.(Eio.Stdenv.cwd env / "editor-document-values.hex")
+    in
+    assert (List.equal String.equal actual (String.split_lines expected)));
+  [%expect {| |}]
+;;
+
+let%expect_test "document message and response framing agrees with the native bridge" =
+  let module Bridge = Gpuio_protocol.Wire in
+  let handle : Wire.Handle.t = { id = "f"; incarnation = 1L } in
+  let node = Gpuio_protocol.Node_id.create ~slot:1L ~generation:2L |> ok in
+  let request = Bridge.Message.Editor_document (3L, Read handle) in
+  let response =
+    Bridge.Event.Editor_document_response (3L, Save_acknowledged Saved_earlier)
+  in
+  let encode_op value = Bin_prot.Utils.bin_dump [%bin_writer: Bridge.Op.t] value |> hex in
+  assert (String.equal (Bridge.Message.encode request |> ok) "\x18\x03\x01\x01f\x01");
+  assert (String.equal (encode_op (Set_editor_document (node, handle))) "810102016601");
+  assert (Result.is_error (Bridge.Message.encode (Editor_document (0L, Read handle))));
+  assert (
+    Result.is_error
+      (Bridge.Message.encode (Editor_document (3L, Await_changes (handle, -1L)))));
+  assert (
+    String.equal
+      (Bridge.Message.encode (Editor_document (3L, Cancel_changes)) |> ok)
+      "\x18\x03\x09");
+  assert (
+    Result.is_ok
+      (Bridge.Message.encode
+         (Editor_document (3L, Await_changes (handle, Int64.max_value)))));
+  assert (
+    List.equal
+      Bridge.Event.equal
+      (Bridge.Event.decode "\x01\x52\x03\x03\x01" |> ok)
+      [ response ]);
+  assert (Result.is_error (Bridge.Event.decode "\x01\x52\x00\x03\x01"));
+  let window = Gpuio_protocol.Window_id.create ~slot:0L ~generation:1L |> ok in
+  let rejected =
+    Bridge.Event.Editor_document_mount_rejected (window, 3L, handle, Already_mounted)
+  in
+  assert (
+    List.equal
+      Bridge.Event.equal
+      (Bridge.Event.decode "\x01\x53\x00\x01\x03\x01f\x01\x00" |> ok)
+      [ rejected ]);
+  assert (Result.is_error (Bridge.Event.decode "\x01\x53\x00\x01\x00\x01f\x01\x00"));
+  assert (Result.is_error (Bridge.Event.decode "\x01\x53\x00\x01\x03\x01f\x00\x00"));
+  [%expect {| |}]
+;;
+
+let%expect_test "typed edit batches normalize just the bounded disjoint source ranges" =
+  let contents text = Document.Contents.of_string text |> ok in
+  let edit byte_start byte_end text =
+    Document.Edit.create ~byte_start ~byte_end ~replacement:(contents text) |> ok
+  in
+  let first = edit 1 2 "a" in
+  let second = edit 2 2 "β" in
+  let actual = Document.Edit_batch.create [ second; first ] |> ok in
+  let expected : Wire.Edit.t list =
+    [ { start = 1L; end_ = 2L; replacement = "a" }
+    ; { start = 2L; end_ = 2L; replacement = "β" }
+    ]
+  in
+  assert (List.equal Wire.Edit.equal (Document.Expert.edits_to_wire actual) expected);
+  let rejected edits = assert (Or_error.is_error (Document.Edit_batch.create edits)) in
+  rejected [];
+  rejected [ first; edit 1 1 "" ];
+  rejected [ edit 0 2 "x"; first ];
+  rejected [ edit 0 0 (String.make Document.Limits.max_source_bytes 'x'); second ];
+  rejected (List.init (Document.Limits.max_edits_per_batch + 1) ~f:(fun i -> edit i i ""));
+  [%expect {| |}]
+;;
+
+let%expect_test "highlight spans are opaque, bounded and disjoint" =
+  let module Highlight = Document.Highlight in
+  let foreground = Gpuio.Color_value.Rgba.of_hex "#112233" |> ok in
+  let translucent = Gpuio.Color_value.Rgba.of_hex "#11223344" |> ok in
+  let make byte_start byte_end =
+    Highlight.Span.create ~byte_start ~byte_end ~foreground
+  in
+  let first = make 0 2 |> ok in
+  let second = make 2 4 |> ok in
+  let spans = Highlight.Spans.create [ second; first ] |> ok in
+  let wire = Document.Expert.highlight_spans_to_wire spans in
+  assert (
+    List.equal
+      Wire.Highlight.Span.equal
+      wire
+      [ { start = 0L; end_ = 2L; foreground = 0x11_22_33L }
+      ; { start = 2L; end_ = 4L; foreground = 0x11_22_33L }
+      ]);
+  assert (List.is_empty (Document.Expert.highlight_spans_to_wire Highlight.Spans.empty));
+  assert (Result.is_error (Highlight.Spans.create [ first; first ]));
+  assert (Result.is_error (make 1 1));
+  assert (Result.is_error (make (-1) 1));
+  assert (Result.is_error (make 0 (Document.Limits.max_source_bytes + 1)));
+  assert (
+    Result.is_error
+      (Highlight.Span.create ~byte_start:0 ~byte_end:1 ~foreground:translucent));
+  let limit = Document.Limits.max_highlight_spans_per_layer in
+  let batch count = List.init count ~f:(fun start -> make start (start + 1) |> ok) in
+  assert (Result.is_ok (Highlight.Spans.create (batch limit)));
+  assert (Result.is_error (Highlight.Spans.create (batch (limit + 1))));
+  [%expect {| |}]
+;;

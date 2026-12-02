@@ -17,6 +17,9 @@ mod container_query;
 #[cfg(feature = "native-tests")]
 #[path = "container_query_test.rs"]
 pub(super) mod container_query_test;
+#[cfg(feature = "native-tests")]
+#[path = "editor_document_test.rs"]
+pub(super) mod editor_document_test;
 #[path = "editor_frame_view.rs"]
 mod editor_frame_view;
 #[path = "extension_view.rs"]
@@ -652,10 +655,23 @@ impl View {
         self.suspend_hidden_animations();
         self.suspend_hidden_carousel_tracks();
         self.suspend_hidden_programs();
+        let departing_editors = {
+            let session = self.session.borrow();
+            let tree = session.tree(self.id);
+            self.editors
+                .keys()
+                .copied()
+                .filter(|id| tree.is_none_or(|tree| tree.get(*id).is_none()))
+                .collect::<Vec<_>>()
+        };
+        for id in departing_editors {
+            if let Some(editor) = self.editors.remove(&id) {
+                editor.retire_document(cx);
+            }
+        }
         let nodes = {
             let session = self.session.borrow();
             let Some(tree) = session.tree(self.id) else {
-                self.editors.clear();
                 self.scrolls.clear();
                 // The session borrow must be released before native focus hooks run.
                 drop(session);
@@ -665,7 +681,6 @@ impl View {
                 self.input_content.clear();
                 return;
             };
-            self.editors.retain(|id, _| tree.get(*id).is_some());
             self.tab_motions
                 .retain(|id, _| tree.get(*id).is_some_and(|node| node.tab_motion.is_some()));
             self.tab_viewports.retain(|id, state| {
@@ -714,6 +729,94 @@ impl View {
         self.sync_choice_pickers(dirty, window, cx);
         self.sync_input_content(window, cx);
         self.sync_scrollbars(window, cx);
+    }
+
+    fn editor_document_request(
+        &mut self,
+        attachment: gpuio_protocol::editor_document::Attachment,
+        request: gpuio_protocol::editor_document::Request,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<gpuio_protocol::editor_document::Response, gpuio_protocol::editor_document::Error>
+    {
+        use crate::editor_document_store::Dispatch;
+        use gpuio_protocol::editor_document::{Error, Request, Response};
+        let editor = self.editors.get(&attachment.node).ok_or(Error::StaleView)?;
+        let request = match request {
+            Request::Edit(target, edits, selection) => {
+                self.check_editor_target(attachment, &target)?;
+                editor.document_edit(target.revision, edits, selection, window, cx)?;
+                Request::Read(target.document)
+            }
+            Request::Navigate(target, navigation, selection) => {
+                self.check_editor_target(attachment, &target)?;
+                editor.document_navigate(target.revision, navigation, selection, window, cx)?;
+                Request::Read(target.document)
+            }
+            Request::SetHighlights(target, layer, spans) => {
+                self.check_editor_target(attachment, &target)?;
+                editor.document_set_highlights(target.revision, layer, spans, window, cx)?;
+                return Ok(Response::HighlightsSet);
+            }
+            request => request,
+        };
+        let draft = editor.document_draft(cx);
+        if let Some(handle) = request.document() {
+            let progress = self.session.borrow_mut().editor_documents.observe(
+                handle,
+                attachment,
+                draft.revision,
+            );
+            self.transport.editor_document_change(progress);
+        }
+        let dispatch = self.session.borrow_mut().editor_documents.request(
+            request,
+            Some((attachment, &draft)),
+            0,
+        )?;
+        Ok(match dispatch {
+            Dispatch::Complete(response) => response,
+            Dispatch::Reload(reload) => {
+                editor.reload_document(&reload.draft, window, cx);
+                let (snapshot, progress) = self
+                    .session
+                    .borrow_mut()
+                    .editor_documents
+                    .finish_reload(reload);
+                self.transport.editor_document_change(progress);
+                Response::Snapshot(snapshot)
+            }
+            Dispatch::Closed(response, progress) => {
+                self.transport.editor_document_change(progress);
+                response
+            }
+        })
+    }
+
+    fn check_editor_target(
+        &self,
+        attachment: gpuio_protocol::editor_document::Attachment,
+        target: &gpuio_protocol::editor_document::Target,
+    ) -> Result<(), gpuio_protocol::editor_document::Error> {
+        use gpuio_protocol::editor_document::Error;
+        let actual = self
+            .session
+            .borrow()
+            .editor_documents
+            .attachment(&target.document)?;
+        if actual != Some(attachment)
+            || target.attachment != attachment
+            || attachment.window != self.id
+        {
+            return Err(Error::StaleView);
+        }
+        Ok(())
+    }
+
+    fn retire_editor_documents(&self, cx: &App) {
+        for editor in self.editors.values() {
+            editor.retire_document(cx);
+        }
     }
     // One checkable target owns the name/actions. Hide decorative label semantics
     // without making its native animation/image subtree inert or unpainted.
@@ -2081,6 +2184,10 @@ pub fn run(transport: Arc<Transport>) {
                                 }
                                 Err(crate::tree::ApplyFailure::Retained(rows)) =>
                                     transport.respond(Event::ListRetained(tx.window, tx.revision, rows)),
+                                Err(crate::tree::ApplyFailure::EditorDocument(document, error)) =>
+                                    transport.respond(Event::EditorDocumentMountRejected(
+                                        tx.window, tx.revision, document, error,
+                                    )),
                                 Err(crate::tree::ApplyFailure::Rejected(error)) => transport.respond(Event::Rejected(
                                     tx.window, tx.revision, error,
                                 )),
@@ -2195,6 +2302,13 @@ pub fn run(transport: Arc<Transport>) {
                         }
                         Message::Close(correlation, id) => {
                             dialogs.close(id).wait().await;
+                            let has_documents = session.borrow().tree(id).is_some_and(|tree| tree.has_editor_documents());
+                            if has_documents && !windows.get(&id).is_some_and(|window| {
+                                window.update(cx, |view, _, cx| view.retire_editor_documents(cx)).is_ok()
+                            }) {
+                                transport.respond(Event::Failed(correlation, ErrorCode::NativeFailure));
+                                continue;
+                            }
                             let result = session.borrow_mut().close(id);
                             match result {
                                 Ok(pending) => {
@@ -2261,6 +2375,72 @@ pub fn run(transport: Arc<Transport>) {
                                 }
                             }
                             transport.respond(Event::DocumentResponse(correlation, response));
+                        }
+                        Message::EditorDocument(correlation, request) => {
+                            use crate::editor_document_store::Dispatch;
+                            use gpuio_protocol::editor_document::{Error, Request, Response};
+                            let request = match request {
+                                Request::AwaitChanges(handle, after) => {
+                                    let response = {
+                                        let mut session = session.borrow_mut();
+                                        session.check_ready().map_err(|_| Error::Closed)
+                                            .and_then(|()| session.editor_documents
+                                                .await_changes(&handle, after, correlation))
+                                    };
+                                    let response = response.unwrap_or_else(|error| Some(Response::Failed(error)));
+                                    transport.editor_document_change(response.map(|response| (correlation, response)));
+                                    continue;
+                                }
+                                Request::CancelChanges => {
+                                    let progress = session.borrow_mut().editor_documents.cancel_changes(correlation);
+                                    transport.editor_document_change(progress);
+                                    continue;
+                                }
+                                request => request,
+                            };
+                            let response = (|| {
+                                let attachment = {
+                                    let session = session.borrow();
+                                    session.check_ready().map_err(|_| Error::Closed)?;
+                                    request.document()
+                                        .map(|handle| session.editor_documents.attachment(handle))
+                                        .transpose()?
+                                        .flatten()
+                                };
+                                if request
+                                    .target()
+                                    .is_some_and(|target| Some(target.attachment) != attachment)
+                                {
+                                    return Err(Error::StaleView);
+                                }
+                                if let Some(attachment) = attachment {
+                                    let unavailable = if request.target().is_some() {
+                                        Error::Closed
+                                    } else {
+                                        Error::NativeFailure
+                                    };
+                                    let window = windows.get(&attachment.window).ok_or(unavailable)?;
+                                    return window
+                                        .update(cx, |view, window, cx| view.editor_document_request(attachment, request, window, cx))
+                                        .map_err(|_| unavailable)?;
+                                }
+                                let mut session = session.borrow_mut();
+                                let available = session.editor_document_available_bytes();
+                                let registry = &mut session.editor_documents;
+                                Ok(match registry.request(request, None, available)? {
+                                    Dispatch::Complete(response) => response,
+                                    Dispatch::Reload(reload) => {
+                                        let (snapshot, progress) = registry.finish_reload(reload);
+                                        transport.editor_document_change(progress);
+                                        Response::Snapshot(snapshot)
+                                    }
+                                    Dispatch::Closed(response, progress) => {
+                                        transport.editor_document_change(progress);
+                                        response
+                                    }
+                                })
+                            })().unwrap_or_else(Response::Failed);
+                            transport.respond(Event::EditorDocumentResponse(correlation, response));
                         }
                         Message::Chart(correlation, request) => {
                             cx.update(|cx| crate::chart_host::dispatch(correlation, request, cx));

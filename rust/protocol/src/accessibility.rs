@@ -175,6 +175,7 @@ impl Config {
                     kind,
                     Kind::Input
                         | Kind::Textarea
+                        | Kind::SourceEditor
                         | Kind::Combobox
                         | Kind::Checkbox
                         | Kind::Switch
@@ -228,6 +229,7 @@ impl Config {
                     | Kind::CommandButton
                     | Kind::Input
                     | Kind::Textarea
+                    | Kind::SourceEditor
                     | Kind::Combobox
                     | Kind::Checkbox
                     | Kind::Switch

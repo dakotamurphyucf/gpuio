@@ -201,7 +201,7 @@ fn notifications_and_charts_require_the_paired_milestone_six_backend() {
     assert_eq!(CAPABILITIES & CAP_CHARTS, 1_i64 << 43);
     assert_eq!(CAPABILITIES, i64::MAX);
     let hello = Message::Hello(VERSION, CAPABILITIES);
-    let bytes = vec![0, 3, 252, 255, 255, 255, 255, 255, 255, 255, 127];
+    let bytes = vec![0, 7, 252, 255, 255, 255, 255, 255, 255, 255, 127];
     assert_eq!(encode(&hello), bytes);
     assert_eq!(decode(&bytes), Ok(hello));
 }

@@ -1,0 +1,307 @@
+open Core
+
+let max_identity_bytes = 256
+let max_source_bytes = 262_144
+let max_edits = 128
+let max_highlight_spans = 4096
+let valid_offset offset = Int64.(offset >= 0L && offset <= of_int max_source_bytes)
+
+let valid_selection ({ anchor; head } : Editor_wire.Selection.t) =
+  valid_offset anchor && valid_offset head
+;;
+
+module Handle = struct
+  type t =
+    { id : string
+    ; incarnation : int64
+    }
+  [@@deriving bin_io, equal, sexp_of]
+
+  let valid t =
+    Int64.(t.incarnation > 0L)
+    && String.length t.id > 0
+    && String.length t.id <= max_identity_bytes
+    && Stdlib.String.is_valid_utf_8 t.id
+    && not (String.contains t.id '\000')
+  ;;
+end
+
+module Mount_error = struct
+  type t =
+    | Already_mounted
+    | Stale_document
+  [@@deriving bin_io, equal, sexp_of]
+end
+
+module Attachment = struct
+  type t =
+    { window : Window_id.t
+    ; node : Node_id.t
+    }
+  [@@deriving bin_io, equal, sexp_of]
+end
+
+module Target = struct
+  type t =
+    { document : Handle.t
+    ; attachment : Attachment.t
+    ; revision : int64
+    }
+  [@@deriving bin_io, equal]
+
+  let valid t = Handle.valid t.document && Int64.(t.revision >= 0L)
+end
+
+module Edit = struct
+  type t =
+    { start : int64
+    ; end_ : int64
+    ; replacement : string
+    }
+  [@@deriving bin_io, equal]
+
+  let valid_batch edits =
+    let rec loop previous_start previous_end remaining count = function
+      | [] -> count > 0
+      | edit :: rest ->
+        count < max_edits
+        && Int64.(
+             edit.start >= previous_end
+             && edit.start > previous_start
+             && edit.end_ >= edit.start
+             && valid_offset edit.end_)
+        && String.length edit.replacement <= remaining
+        && Stdlib.String.is_valid_utf_8 edit.replacement
+        && (not (String.contains edit.replacement '\000'))
+        && loop
+             edit.start
+             edit.end_
+             (remaining - String.length edit.replacement)
+             (count + 1)
+             rest
+    in
+    loop (-1L) 0L max_source_bytes 0 edits
+  ;;
+end
+
+module Navigation = struct
+  type t =
+    | Select
+    | Reveal
+  [@@deriving bin_io, equal, sexp_of]
+end
+
+module Highlight = struct
+  module Layer = struct
+    type t =
+      | Lexical
+      | Semantic
+    [@@deriving bin_io, equal, sexp_of]
+  end
+
+  module Span = struct
+    type t =
+      { start : int64
+      ; end_ : int64
+      ; foreground : int64
+      }
+    [@@deriving bin_io, equal]
+
+    let valid t =
+      valid_offset t.start
+      && valid_offset t.end_
+      && Int64.(t.start < t.end_ && t.foreground >= 0L && t.foreground <= 0xff_ffffL)
+    ;;
+  end
+
+  let valid spans =
+    let rec loop previous_end count = function
+      | [] -> true
+      | (span : Span.t) :: rest ->
+        count < max_highlight_spans
+        && Span.valid span
+        && Int64.(previous_end <= span.start)
+        && loop span.end_ (count + 1) rest
+    in
+    loop 0L 0 spans
+  ;;
+end
+
+module Guard = struct
+  type t =
+    { document : Handle.t
+    ; revision : int64
+    ; checkpoint : int64
+    }
+  [@@deriving bin_io, equal, sexp_of]
+end
+
+module Backing = struct
+  type t =
+    | Unbacked
+    | Version of string
+  [@@deriving bin_io, equal, sexp_of]
+end
+
+module Status = struct
+  type t =
+    | Clean
+    | Dirty
+    | Composing
+  [@@deriving bin_io, equal, sexp_of]
+end
+
+module Snapshot = struct
+  type t =
+    { guard : Guard.t
+    ; text : string
+    ; selection : Editor_wire.Selection.t
+    ; composition : Editor_wire.Selection.t option
+    ; status : Status.t
+    ; backing : Backing.t
+    ; attachment : Attachment.t option
+    }
+  [@@deriving bin_io, equal]
+end
+
+module Save = struct
+  type t =
+    { guard : Guard.t
+    ; sequence : int64
+    ; text : string
+    ; backing : Backing.t
+    }
+  [@@deriving bin_io, equal]
+
+  module Outcome = struct
+    type t =
+      | Persisted of string
+      | Conflict
+      | Failed
+    [@@deriving bin_io, equal, sexp_of]
+  end
+
+  module Acknowledgement = struct
+    type t =
+      | Saved_current
+      | Saved_earlier
+      | Conflict_recorded
+      | Failure_recorded
+    [@@deriving bin_io, equal, sexp_of]
+  end
+end
+
+module Reload_policy = struct
+  type t =
+    | If_clean
+    | Discard_local
+  [@@deriving bin_io, equal, sexp_of]
+end
+
+module Close_policy = struct
+  type t =
+    | Require_clean
+    | Discard
+    | Recover
+  [@@deriving bin_io, equal, sexp_of]
+end
+
+module Error = struct
+  type t =
+    | Closed
+    | Stale_document
+    | Stale_guard
+    | Stale_view
+    | Already_open
+    | Invalid_text
+    | Limit_exceeded
+    | Busy
+    | Revision_exhausted
+    | Save_in_progress
+    | Stale_save
+    | Composing
+    | Mounted
+    | Dirty
+    | Native_failure
+    | Stale_revision
+    | Invalid_range
+    | Invalid_selection
+    | Not_editable
+    | View_hidden
+  [@@deriving bin_io, equal, sexp_of]
+end
+
+module Request = struct
+  type t =
+    | Open of string * string * Backing.t
+    | Read of Handle.t
+    | Prepare_save of Handle.t
+    | Acknowledge_save of Handle.t * int64 * Save.Outcome.t
+    | Reload of Guard.t * Reload_policy.t * string * string
+    | Close of Guard.t * Close_policy.t
+    | Edit of Target.t * Edit.t list * Editor_wire.Selection.t
+    | Navigate of Target.t * Navigation.t * Editor_wire.Selection.t
+    | Await_changes of Handle.t * int64
+    | Cancel_changes
+    | Set_highlights of Target.t * Highlight.Layer.t * Highlight.Span.t list
+  [@@deriving bin_io, equal]
+
+  let sexp_of_t = function
+    | Open _ -> Sexp.Atom "Open"
+    | Read _ -> Atom "Read"
+    | Prepare_save _ -> Atom "Prepare_save"
+    | Acknowledge_save _ -> Atom "Acknowledge_save"
+    | Reload _ -> Atom "Reload"
+    | Close _ -> Atom "Close"
+    | Edit _ -> Atom "Edit"
+    | Navigate _ -> Atom "Navigate"
+    | Await_changes _ -> Atom "Await_changes"
+    | Cancel_changes -> Atom "Cancel_changes"
+    | Set_highlights _ -> Atom "Set_highlights"
+  ;;
+
+  let valid = function
+    | Edit (target, edits, selection) ->
+      Target.valid target && Edit.valid_batch edits && valid_selection selection
+    | Navigate (target, _, selection) -> Target.valid target && valid_selection selection
+    | Await_changes (handle, after) -> Handle.valid handle && Int64.(after >= 0L)
+    | Set_highlights (target, _, spans) -> Target.valid target && Highlight.valid spans
+    | Open _
+    | Read _
+    | Prepare_save _
+    | Acknowledge_save _
+    | Reload _
+    | Close _
+    | Cancel_changes -> true
+  ;;
+end
+
+module Response = struct
+  type t =
+    | Opened of Handle.t
+    | Snapshot of Snapshot.t
+    | Save_prepared of Save.t
+    | Save_acknowledged of Save.Acknowledgement.t
+    | Closed
+    | Recovered of Snapshot.t
+    | Failed of Error.t
+    | Revision_advanced of int64
+    | Resnapshot_required
+    | Changes_cancelled
+    | Highlights_set
+  [@@deriving bin_io, equal]
+
+  let sexp_of_t = function
+    | Opened _ -> Sexp.Atom "Opened"
+    | Snapshot _ -> Atom "Snapshot"
+    | Save_prepared _ -> Atom "Save_prepared"
+    | Save_acknowledged outcome -> Save.Acknowledgement.sexp_of_t outcome
+    | Closed -> Atom "Closed"
+    | Recovered _ -> Atom "Recovered"
+    | Failed error -> Error.sexp_of_t error
+    | Revision_advanced _ -> Atom "Revision_advanced"
+    | Resnapshot_required -> Atom "Resnapshot_required"
+    | Changes_cancelled -> Atom "Changes_cancelled"
+    | Highlights_set -> Atom "Highlights_set"
+  ;;
+end

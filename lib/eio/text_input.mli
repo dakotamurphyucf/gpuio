@@ -2,7 +2,8 @@ open Core
 
 (** A Bonsai controller for one native editor placement. Rust owns the editing
     session. Use [view] once in a window tree; duplicate placement is rejected.
-    An observation is never an implicit text replacement. *)
+    An observation is never an implicit text replacement. A [Source_code]
+    configuration uses the same controller, including commands and observations. *)
 type t
 
 val create
@@ -139,7 +140,7 @@ val range_bounds
   -> (Gpuio.Editor_geometry.t option, Gpuio.Text_input.Command_error.t) Result.t
        Bonsai.Effect.t
 
-(** Execute an explicit search command on an opted-in multiline editor.
+(** Execute an explicit search command on an opted-in multiline or source editor.
     Metadata never replaces the draft. Successful replacements update the normal
     editor observation with monotonic revision handling. Destructive commands
     require an exact observed search stamp; opening does not focus the editor or

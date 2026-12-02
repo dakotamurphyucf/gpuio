@@ -1,0 +1,6 @@
+(library
+ (name multi_file_editor_tests)
+ (libraries core gpuio multi_file_editor_support)
+ (inline_tests)
+ (preprocess
+  (pps ppx_jane ppx_expect)))

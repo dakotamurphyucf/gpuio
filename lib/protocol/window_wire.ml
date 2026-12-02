@@ -236,6 +236,7 @@ module Input_kind = struct
     | Number
     | Color
     | Command_palette
+    | Source_editor
   [@@deriving bin_io, equal, sexp_of]
 end
 

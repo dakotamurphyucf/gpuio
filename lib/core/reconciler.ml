@@ -6,6 +6,7 @@ module TW = Gpuio_protocol.Table_wire
 module LI = Gpuio_protocol.List_input_wire
 
 exception Cannot_prepare of Error.t
+exception Duplicate_retained_source of Editor_document.Handle.t
 
 let fail message = raise (Cannot_prepare (Error.of_string message))
 
@@ -208,7 +209,7 @@ type 'a mounted =
   ; otp_appearance : Gpuio_protocol.Otp_presentation_wire.t option
   ; rating_appearance : Wire.Rating.Appearance.t option
   ; children : 'a mounted list
-  ; controllers : String.Set.t
+  ; controllers : (Editor_document.Handle.t * Node_id.t) option String.Map.t
   ; commands : Wire.Command.t list
   ; free_commands : String.Set.t
   ; menu : Wire.Menu.t option
@@ -371,6 +372,7 @@ let kind = function
   | Button -> Button
   | Input -> Input
   | Textarea -> Textarea
+  | Source_editor -> Source_editor
   | Checkbox -> Checkbox
   | Switch -> Switch
   | Radio -> Radio
@@ -430,6 +432,10 @@ let compatible mounted view =
   and next = View.Expert.describe view in
   View.Expert.Kind.equal old.kind next.kind
   && Option.equal Key.equal old.key next.key
+  && Option.equal
+       Editor_document.Handle.equal
+       (Option.bind old.editor ~f:(fun editor -> editor.document))
+       (Option.bind next.editor ~f:(fun editor -> editor.document))
   && Bool.equal
        (Option.exists old.virtual_list ~f:(fun list -> Option.is_some list.table))
        (Option.exists next.virtual_list ~f:(fun list -> Option.is_some list.table))
@@ -814,10 +820,10 @@ let rec mount builder ~depth previous view =
       with
       | Some callback, None, None, None, None, None, None -> Some (Click callback)
       | None, Some editor, None, None, None, None, None ->
-        Some
-          (match editor.on_event with
-           | View.Expert.Editor_events callback -> Editor (editor.config, callback)
-           | Picker_query -> Picker_query)
+        (match editor.on_event with
+         | View.Expert.Editor_events callback -> Some (Editor (editor.config, callback))
+         | Picker_query -> Some Picker_query
+         | Retained_source -> None)
       | None, None, Some choice, None, None, None, None ->
         if Choice.Config.is_disabled choice.config
         then None
@@ -2450,6 +2456,14 @@ let rec mount builder ~depth previous view =
       in
       if not (Bool.equal observed was_observed)
       then emit builder (Set_palette_observed (id, observed)));
+    if Option.is_none previous
+    then
+      Option.iter
+        (Option.bind description.editor ~f:(fun editor -> editor.document))
+        ~f:(fun document ->
+          emit
+            builder
+            (Set_editor_document (id, Editor_document.Expert.handle_to_wire document)));
     let editor_config (description : _ View.Expert.description) =
       match description.editor, description.combobox with
       | Some editor, None -> Some editor.config
@@ -2794,7 +2808,23 @@ let rec mount builder ~depth previous view =
     let new_by_key =
       match Map.of_alist (module Identity) keys with
       | `Ok map -> map
-      | `Duplicate_key _ -> fail "duplicate sibling view key"
+      | `Duplicate_key duplicate ->
+        let documents =
+          List.filter_map keys ~f:(fun (key, child) ->
+            Option.some_if
+              (Identity.compare key duplicate = 0)
+              (View.Expert.describe child))
+        in
+        let retained description =
+          Option.bind description.View.Expert.editor ~f:(fun editor -> editor.document)
+        in
+        (match List.map documents ~f:retained with
+         | Some document :: rest
+           when List.for_all
+                  rest
+                  ~f:(Option.equal Editor_document.Handle.equal (Some document)) ->
+           raise (Duplicate_retained_source document)
+         | _ -> fail "duplicate sibling view key")
     in
     Map.iteri old_by_key ~f:(fun ~key ~data ->
       if not (Map.mem new_by_key key) then remove builder data);
@@ -2950,23 +2980,32 @@ let rec mount builder ~depth previous view =
             , description.calendar
             , description.color_input )
           with
-          | Some editor, None, None, None, None, None, None -> Some editor.controller
-          | None, Some combo, None, None, None, None, None -> Some combo.controller
-          | None, None, Some slider, None, None, None, None -> Some slider.controller
-          | None, None, None, Some input, None, None, None -> Some input.controller
-          | None, None, None, None, Some input, None, None -> Some input.controller
-          | None, None, None, None, None, Some calendar, None -> Some calendar.controller
+          | Some editor, None, None, None, None, None, None ->
+            Some (editor.controller, editor.document)
+          | None, Some combo, None, None, None, None, None -> Some (combo.controller, None)
+          | None, None, Some slider, None, None, None, None ->
+            Some (slider.controller, None)
+          | None, None, None, Some input, None, None, None -> Some (input.controller, None)
+          | None, None, None, None, Some input, None, None -> Some (input.controller, None)
+          | None, None, None, None, None, Some calendar, None ->
+            Some (calendar.controller, None)
           | None, None, None, None, None, None, None -> None
-          | None, None, None, None, None, None, Some input -> Some input.controller
+          | None, None, None, None, None, None, Some input -> Some (input.controller, None)
           | _ -> fail "incompatible controller descriptions"
         in
-        Option.value_map controller ~default:String.Set.empty ~f:(fun key ->
-          String.Set.singleton (Key.to_string key))
+        Option.value_map controller ~default:String.Map.empty ~f:(fun (key, document) ->
+          Map.singleton
+            (module String)
+            (Key.to_string key)
+            (Option.map document ~f:(fun document -> document, id)))
       in
       List.fold children ~init:own ~f:(fun keys child ->
-        if not (Set.is_empty (Set.inter keys child.controllers))
-        then fail "native controller appears more than once in a window";
-        Set.union keys child.controllers)
+        Map.merge_skewed keys child.controllers ~combine:(fun ~key:_ previous next ->
+          match previous, next with
+          | Some (document, _), Some (other, _)
+            when Editor_document.Handle.equal document other ->
+            raise (Duplicate_retained_source document)
+          | _ -> fail "native controller appears more than once in a window"))
     in
     let menu_commands =
       Option.value_map description.menu ~default:String.Set.empty ~f:(fun menu ->
@@ -3069,11 +3108,16 @@ let rec mount builder ~depth previous view =
     }
 ;;
 
-let prepare t ~theme view =
+type preparation_error =
+  | Invalid_view of Error.t
+  | Duplicate_editor_document of Editor_document.Handle.t
+
+let prepare_with_editor_admission t ~theme view =
+  let invalid message = Error (Invalid_view (Error.of_string message)) in
   if t.closed
-  then Or_error.error_string "window reconciler is closed"
+  then invalid "window reconciler is closed"
   else if t.state.epoch = Int.max_value
-  then Or_error.error_string "local commit epoch exhausted"
+  then invalid "local commit epoch exhausted"
   else (
     try
       let builder =
@@ -3156,7 +3200,16 @@ let prepare t ~theme view =
         ; message
         }
     with
-    | Cannot_prepare error -> Error error)
+    | Cannot_prepare error -> Error (Invalid_view error)
+    | Duplicate_retained_source document -> Error (Duplicate_editor_document document))
+;;
+
+let prepare t ~theme view =
+  match prepare_with_editor_admission t ~theme view with
+  | Ok update -> Ok update
+  | Error (Invalid_view error) -> Error error
+  | Error (Duplicate_editor_document _) ->
+    Or_error.error_string "source document is already mounted"
 ;;
 
 let message update = update.message
@@ -3169,6 +3222,17 @@ let accept t update =
   else (
     t.state <- update.candidate;
     Ok ())
+;;
+
+let retained_editor_node t ~controller ~document =
+  if t.closed
+  then None
+  else
+    Option.bind t.state.root ~f:(fun root ->
+      match Map.find root.controllers (Key.to_string controller) with
+      | Some (Some (owner, node)) when Editor_document.Handle.equal owner document ->
+        Some node
+      | Some _ | None -> None)
 ;;
 
 let retain_list_rows t notices =
@@ -3953,7 +4017,7 @@ let dispatch t = function
          }
        when Node_id.equal node expected
             && Handler_id.equal handler expected_handler
-            && Text_input.Mode.equal (Text_input.Config.mode config) Multiline
+            && (not (Text_input.Mode.equal (Text_input.Config.mode config) Single_line))
             && (Text_input.Config.searchable config
                 || Gpuio_protocol.Editor_search_wire.Mode.equal search.mode Closed) ->
        Text_input.Search.Expert.snapshot_of_wire ~window ~node search
@@ -4310,6 +4374,8 @@ let dispatch t = function
   | Document_diff_event _
   | Document_preview_observed _
   | Editor_result _
+  | Editor_document_response _
+  | Editor_document_mount_rejected _
   | Failed _
   | Stopped
   | Overloaded _ -> None

@@ -62,6 +62,9 @@ where a test permits background execution. CI supplies the final platform gates.
   and optional native OS context popups. The adjacent [walkthrough](menus/main.md)
   traces the complete interaction and explains the optional self-test.
 
+[Multi-file source editor](multi_file_editor/README.md) introduces retained source
+tabs, guarded file operations and a revision-bound lexical layer.
+
 ## Browse by purpose
 
 These entry points link to each application's adjacent implementation walkthroughs.

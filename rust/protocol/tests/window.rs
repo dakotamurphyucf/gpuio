@@ -297,6 +297,7 @@ fn focused_input_query_and_metadata_match_independent_ocaml_bytes() {
         (InputKind::Number, 4),
         (InputKind::Color, 5),
         (InputKind::CommandPalette, 6),
+        (InputKind::SourceEditor, 7),
     ] {
         let mut bytes = vec![];
         vec![Event::WindowResponse(
@@ -402,4 +403,30 @@ fn native_appearances_use_explicit_snapshot_tags() {
         expected.extend_from_slice(&[0, 1, 1, 1, 1, 1, tag]);
         assert_eq!(actual, expected);
     }
+}
+
+#[test]
+fn source_editor_uses_the_appended_node_and_focused_input_tags() {
+    use gpuio_protocol::{HandlerId, NodeId};
+    let node = NodeId::from_parts(0, 1).unwrap();
+    let window = WindowId::from_parts(0, 1).unwrap();
+    let handler = HandlerId::from_parts(0, 1).unwrap();
+    let transaction = Message::Apply(Transaction {
+        window,
+        base: 0,
+        revision: 1,
+        operations: vec![Op::Create(
+            node,
+            Kind::SourceEditor,
+            "x".into(),
+            Some(handler),
+        )],
+    });
+    assert_eq!(
+        hex(&transaction),
+        include_str!("../../../test/fixtures/bridge-source-editor.hex").trim()
+    );
+    let mut bytes = Vec::new();
+    InputKind::SourceEditor.binprot_write(&mut bytes).unwrap();
+    assert_eq!(bytes, vec![7]);
 }

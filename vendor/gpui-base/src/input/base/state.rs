@@ -29,6 +29,7 @@ use super::{
     kind::InputModeKind,
     mask_pattern::normalize_number_input,
     mode::LayoutMode,
+    source_highlights::{self, SourceHighlights},
     undo_manager::{EditIntent, UndoManager},
 };
 use crate::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
@@ -393,7 +394,10 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) text: Rope,
     // GPUIO bridge: native edit identity is independent of observed text equality.
     bridge_revision: i64,
+    bridge_highlights: Option<Box<SourceHighlights>>,
     bridge_max_bytes: Option<usize>,
+    bridge_single_selection: bool,
+    bridge_report_unmark: bool,
     bridge_decorator: Option<BridgeDecorator<M>>,
     bridge_input_format: Option<Rc<dyn BridgeInputFormat>>,
     pub(super) bridge_text_layout: super::BridgeTextLayout,
@@ -457,6 +461,7 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(crate) scroll_handle: ScrollHandle,
     /// The deferred scroll offset to apply on next layout.
     pub(crate) deferred_scroll_offset: Option<Point<Pixels>>,
+    pub(crate) bridge_reveal: bool,
     /// The size of the scrollable content.
     pub(crate) scroll_size: gpui::Size<Pixels>,
     pub(super) editor_scrollbar_snapshot: Cell<Option<EditorScrollbarSnapshot>>,
@@ -770,7 +775,10 @@ impl<M: InputModeKind> InputBaseState<M> {
             focus_handle: focus_handle.clone(),
             text: "".into(),
             bridge_revision: 0,
+            bridge_highlights: None,
             bridge_max_bytes: None,
+            bridge_single_selection: false,
+            bridge_report_unmark: false,
             bridge_decorator: None,
             bridge_input_format: None,
             bridge_text_layout: Default::default(),
@@ -820,6 +828,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             editor_scrollbar_snapshot: Cell::new(None),
             editor_paddings: Edges::default(),
             deferred_scroll_offset: None,
+            bridge_reveal: false,
             placeholder: SharedString::default(),
             mask_pattern: MaskPattern::default(),
             mask_pattern_set: false,
@@ -1276,6 +1285,19 @@ impl<M: InputModeKind> InputBaseState<M> {
         self
     }
 
+    /// GPUIO adapter: match the bridge's single anchor/head selection contract.
+    pub fn bridge_single_selection(mut self) -> Self {
+        self.bridge_single_selection = true;
+        self
+    }
+
+    /// GPUIO retained source: report a pure unmark as a new revision.
+    pub fn bridge_report_unmark(mut self) -> Self {
+        assert!(self.bridge_max_bytes.is_some());
+        self.bridge_report_unmark = true;
+        self
+    }
+
     /// GPUIO adapter: bound retained change/selection history, including IME.
     pub fn bridge_history_budget(mut self, bytes: usize) -> Self {
         self.undo_manager.bridge_set_budget(bytes);
@@ -1287,8 +1309,76 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     /// Advances on accepted edits, including edits restoring the previous text.
+    /// Retained sources also advance when unmark commits the provisional bytes.
     pub fn bridge_revision(&self) -> i64 {
         self.bridge_revision
+    }
+
+    fn set_bridge_revision(&mut self, revision: i64) {
+        self.bridge_revision = revision;
+        self.bridge_highlights = None;
+    }
+
+    fn advance_bridge_revision(&mut self) {
+        self.set_bridge_revision(
+            self.bridge_revision
+                .checked_add(1)
+                .expect("editor revision exhausted"),
+        );
+    }
+
+    pub(super) fn source_highlights(&self) -> Option<&SourceHighlights> {
+        self.bridge_highlights.as_deref().filter(|highlights| {
+            highlights.revision == self.bridge_revision
+                && self.ime_marked_range.is_none()
+                && !self.masked
+        })
+    }
+
+    /// Seed a fresh retained source view before it is observed.
+    pub fn bridge_restore_revision(&mut self, revision: i64) {
+        assert!(self.bridge_revision == 0 && revision >= 0);
+        self.set_bridge_revision(revision);
+    }
+
+    /// Snapshot the committed draft before discarding this native view.
+    pub fn bridge_committed_draft(&self) -> (i64, String, (usize, usize)) {
+        match (self.ime_marked_range, &self.bridge_composition_before) {
+            (Some(_), Some((text, selection))) => {
+                let selection = if selection.reversed {
+                    (selection.end, selection.start)
+                } else {
+                    (selection.start, selection.end)
+                };
+                // Marked text reserves a final revision for commit or cancellation.
+                (
+                    self.bridge_revision
+                        .checked_add(1)
+                        .expect("reserved IME revision"),
+                    text.to_string(),
+                    selection,
+                )
+            }
+            _ => (
+                self.bridge_revision,
+                self.text.to_string(),
+                self.bridge_selection(),
+            ),
+        }
+    }
+
+    /// Begin a fresh undo history at the validated next source revision.
+    pub fn bridge_reload(
+        &mut self,
+        text: SharedString,
+        revision: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        assert_eq!(self.bridge_revision.checked_add(1), Some(revision));
+        self.bridge_replace_all(text, (0, 0), false, window, cx);
+        // A same-text reload still fences commands from the old checkpoint.
+        self.set_bridge_revision(revision);
     }
 
     /// Same-prepaint geometry for the enclosing native accessibility adapter.
@@ -1350,12 +1440,63 @@ impl<M: InputModeKind> InputBaseState<M> {
         true
     }
 
-    pub fn bridge_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.undo(&Undo, window, cx);
+    /// Commit a preflighted source edit batch with its final selection.
+    pub fn bridge_edit_source(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+        selection: (usize, usize),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let before = self.selections.iter().copied().collect();
+        self.undo_manager.begin_transaction();
+        let applied = self.replace_text_in_ranges(edits, window, cx);
+        if applied {
+            self.bridge_navigate_source(selection, false, cx);
+            self.undo_manager
+                .record_selections(before, self.selections.iter().copied().collect());
+        }
+        self.undo_manager.commit_transaction();
+        applied
     }
 
-    pub fn bridge_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.redo(&Redo, window, cx);
+    /// Set a validated directed source selection without moving focus.
+    /// A reveal is resolved from the next layout, including its shaped row.
+    pub fn bridge_navigate_source(
+        &mut self,
+        (anchor, head): (usize, usize),
+        reveal: bool,
+        cx: &mut Context<Self>,
+    ) {
+        debug_assert_eq!(self.cursor_boundary(anchor, Bias::Left), anchor);
+        debug_assert_eq!(self.cursor_boundary(head, Bias::Left), head);
+        self.undo_manager.break_transaction_coalescing();
+        self.selections.remove_all_but_active();
+        self.selected_word_range = None;
+        self.set_cursor_to(anchor);
+        self.select_to(head, cx);
+        self.update_preferred_column();
+        self.pause_blink_cursor(cx);
+        self.bridge_reveal = reveal;
+        if reveal {
+            self.deferred_scroll_offset = None;
+        }
+    }
+
+    /// Place the active head inside the viewport when choosing rows to shape.
+    pub(crate) fn bridge_reveal_top(
+        &self,
+        scroll_y: Pixels,
+        line_height: Pixels,
+        height: Pixels,
+    ) -> Pixels {
+        let point = self.text.offset_to_point(self.cursor());
+        let display = self
+            .display_map
+            .buffer_pos_to_display_pos(crate::input::BufferPoint::new(point.row, point.column));
+        let top = line_height * display.row;
+        let bottom = top + line_height;
+        scroll_y.clamp(-top, (height - bottom).max(-top))
     }
 
     fn bridge_accepts_size(&self, size: usize) -> bool {
@@ -2439,7 +2580,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// the first/last display row) or that would duplicate an existing cursor
     /// are skipped.
     fn add_cursor_vertical(&mut self, move_lines: isize, cx: &mut Context<Self>) {
-        if !self.is_multi_line() || !self.user_selectable {
+        if self.bridge_single_selection || !self.is_multi_line() || !self.user_selectable {
             return;
         }
 
@@ -2487,7 +2628,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Rejected when `offset` lands inside an existing selection or exactly on
     /// an existing cursor.
     pub(super) fn add_cursor_at(&mut self, offset: usize, cx: &mut Context<Self>) {
-        if !self.is_multi_line() || !self.user_selectable {
+        if self.bridge_single_selection || !self.is_multi_line() || !self.user_selectable {
             return;
         }
 
@@ -2626,7 +2767,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         // Multi-cursor placement, multi-line only.
-        if self.is_multi_line() && event.button == MouseButton::Left {
+        if !self.bridge_single_selection
+            && self.is_multi_line()
+            && event.button == MouseButton::Left
+        {
             if event.modifiers.alt
                 && (event.modifiers.shift || (cfg!(target_os = "linux") && event.modifiers.control))
             {
@@ -3057,6 +3201,24 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     pub(super) fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        self.bridge_undo(window, cx);
+    }
+
+    pub(super) fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        self.bridge_redo(window, cx);
+    }
+
+    /// Returns false when the complete undo would exceed the revision range.
+    pub fn bridge_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.disabled || self.readonly {
+            return true;
+        }
+        if !self
+            .undo_manager
+            .undo_fits((i64::MAX - self.bridge_revision) as u64)
+        {
+            return false;
+        }
         self.undo_manager.set_ignoring(true);
         self.replaying_history = true;
         // The manager hands the changes back in reverse application order.
@@ -3071,9 +3233,20 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
         self.replaying_history = false;
         self.undo_manager.set_ignoring(false);
+        true
     }
 
-    pub(super) fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+    /// Returns false when the complete redo would exceed the revision range.
+    pub fn bridge_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.disabled || self.readonly {
+            return true;
+        }
+        if !self
+            .undo_manager
+            .redo_fits((i64::MAX - self.bridge_revision) as u64)
+        {
+            return false;
+        }
         self.undo_manager.set_ignoring(true);
         self.replaying_history = true;
         // Redo replays in forward application order.
@@ -3088,6 +3261,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
         self.replaying_history = false;
         self.undo_manager.set_ignoring(false);
+        true
     }
 
     /// Restore a set of selections captured in a transaction, clamping offsets
@@ -3912,20 +4086,20 @@ impl<M: InputModeKind> InputBaseState<M> {
         edits: &[(Range<usize>, String)],
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if !self.is_editable()
             || edits.is_empty()
             || (self.bridge_max_bytes.is_some()
                 && edits.iter().any(|(_, text)| text.contains('\0')))
         {
-            return;
+            return false;
         }
 
         let next_size = edits.iter().fold(self.text.len(), |size, (range, text)| {
             size.saturating_sub(range.len()).saturating_add(text.len())
         });
-        if !self.bridge_accepts_size(next_size) {
-            return;
+        if !self.replaying_history && !self.bridge_accepts_size(next_size) {
+            return false;
         }
 
         // Sort descending by start so applying front-of-vec first edits the
@@ -4075,14 +4249,12 @@ impl<M: InputModeKind> InputBaseState<M> {
         if self.is_multi_line() {
             self.mode.update_auto_grow(&self.display_map);
         }
-        self.bridge_revision = self
-            .bridge_revision
-            .checked_add(1)
-            .expect("editor revision exhausted");
+        self.advance_bridge_revision();
         if self.emit_events {
             cx.emit(InputEvent::Change);
         }
         cx.notify();
+        true
     }
 
     /// Update fold candidates from tree-sitter syntax tree (full extraction).
@@ -4178,8 +4350,12 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             }
         }
         self.bridge_composition_before = None;
-        self.ime_marked_range = None;
+        let had_mark = self.ime_marked_range.take().is_some();
         self.undo_manager.commit_transaction();
+        if self.bridge_report_unmark && had_mark {
+            self.advance_bridge_revision();
+            cx.notify();
+        }
     }
 
     /// Replace text in range.
@@ -4222,12 +4398,16 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 self.range_from_utf16(&range)
             }))
             .unwrap_or(self.selected_range());
-        if !self.bridge_accepts_size(
-            self.text
-                .len()
-                .saturating_sub(range.len())
-                .saturating_add(new_text.len()),
-        ) {
+        // History replays can cross the size limit within a group even though
+        // both published document states were admitted within that limit.
+        if !self.replaying_history
+            && !self.bridge_accepts_size(
+                self.text
+                    .len()
+                    .saturating_sub(range.len())
+                    .saturating_add(new_text.len()),
+            )
+        {
             return;
         }
 
@@ -4305,7 +4485,9 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                     );
                 }
             }
-            if ends_composition {
+            if ends_composition && self.ime_marked_range.is_none() {
+                // AppKit's insertText: can finish a mark without unmarkText.
+                self.bridge_composition_before = None;
                 self.undo_manager.commit_transaction();
             }
 
@@ -4461,10 +4643,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         if !self.silent_replace_text {
             M::on_text_typed(self, &range, &new_text, window, cx);
         }
-        self.bridge_revision = self
-            .bridge_revision
-            .checked_add(1)
-            .expect("editor revision exhausted");
+        self.advance_bridge_revision();
         if self.emit_events {
             cx.emit(InputEvent::Change);
         }
@@ -4486,6 +4665,9 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         }
         if new_text.is_empty() && self.bridge_composition_before.is_some() {
             self.cancel_bridge_composition(window, cx);
+            return;
+        }
+        if self.bridge_max_bytes.is_some() && self.bridge_revision >= i64::MAX - 1 {
             return;
         }
         let selection_before = *self.active_selection();
@@ -4616,10 +4798,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             self.bridge_composition_before = None;
             self.undo_manager.commit_transaction();
         }
-        self.bridge_revision = self
-            .bridge_revision
-            .checked_add(1)
-            .expect("editor revision exhausted");
+        self.advance_bridge_revision();
         cx.notify();
     }
 
@@ -4814,7 +4993,7 @@ impl<M: InputModeKind> Render for InputBaseState<M> {
                 this.on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             })
             .when(!self.disabled, |this| {
-                if self.is_multi_line() && window.modifiers().alt {
+                if !self.bridge_single_selection && self.is_multi_line() && window.modifiers().alt {
                     this.cursor_crosshair()
                 } else {
                     this.cursor_text()
@@ -9845,6 +10024,28 @@ impl InputBaseState<crate::input::TextareaMode> {
 
 /// Methods that only a source-code editor offers.
 impl InputBaseState<crate::input::EditorMode> {
+    /// Replace a source foreground layer after the bridge has verified the
+    /// attachment and revision. The bridge refreshes the containing window.
+    #[doc(hidden)]
+    pub fn set_source_highlights(
+        &mut self,
+        layer: super::SourceHighlightLayer,
+        spans: Vec<super::SourceHighlightSpan>,
+    ) -> Result<(), super::SourceHighlightError> {
+        source_highlights::validate(&self.text, &spans)?;
+        if spans.is_empty() && self.bridge_highlights.is_none() {
+            return Ok(());
+        }
+        let highlights = self
+            .bridge_highlights
+            .get_or_insert_with(|| Box::new(SourceHighlights::new(self.bridge_revision)));
+        highlights.replace(layer, spans);
+        if highlights.is_empty() {
+            self.bridge_highlights = None;
+        }
+        Ok(())
+    }
+
     /// Create a source-code editor state.
     ///
     /// Default options: line numbers on, tab size 2 with soft tabs, indent

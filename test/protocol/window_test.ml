@@ -236,7 +236,7 @@ let%expect_test "focused input queries contain only typed mounted identity" =
   print_endline (hex encoded);
   let kinds =
     Window_wire.Input_kind.
-      [ Input; Textarea; Combobox; Otp; Number; Color; Command_palette ]
+      [ Input; Textarea; Combobox; Otp; Number; Color; Command_palette; Source_editor ]
   in
   List.iteri kinds ~f:(fun tag kind ->
     let bytes =
@@ -256,7 +256,7 @@ let%expect_test "focused input queries contain only typed mounted identity" =
       ~f:(fun length ->
         assert (Result.is_error (Wire.Event.decode (String.prefix bytes length)))));
   List.iter
-    [ "\001\035\007\000\001\002\001\003\004\007"
+    [ "\001\035\007\000\001\002\001\003\004\008"
     ; "\001\035\007\000\001\002\001\003\000\000"
     ]
     ~f:(fun bytes -> assert (Result.is_error (Wire.Event.decode bytes)));

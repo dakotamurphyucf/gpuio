@@ -37,6 +37,8 @@ case "${1:-}" in
       exit 1
     fi
     unset DISPLAY
+    retained_status=0
+    sh scripts/ci_retained_editor_session.sh || retained_status=$?
     timeout 90 python3 scripts/test_desktop_links_linux.py --log .cache/ci/desktop-links-wayland.log
     timeout 90 ./scripts/gpuio smoke --self-test
     timeout 90 ./scripts/gpuio smoke --two-windows
@@ -71,6 +73,7 @@ case "${1:-}" in
     timeout 90 _build/default/examples/container_query/main.exe --self-test
     timeout 90 ./scripts/gpuio exec cargo test --locked -p gpuio-native --features native-tests --test native_editor
     timeout 90 ./scripts/gpuio exec cargo test --locked -p gpuio-native --features native-tests --test native_ui
+    exit "$retained_status"
     ;;
   *) echo 'Expected x11 or wayland' >&2; exit 2 ;;
 esac

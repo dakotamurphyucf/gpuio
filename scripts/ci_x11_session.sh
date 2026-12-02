@@ -16,6 +16,8 @@ if [ "$GPUIO_WM_READY" != true ]; then
   cat .cache/ci/openbox.log >&2
   exit 1
 fi
+retained_status=0
+sh scripts/ci_retained_editor_session.sh || retained_status=$?
 xrandr --verbose > .cache/ci/xrandr.log
 xprop -root > .cache/ci/x11-root.log
 timeout 90 python3 scripts/test_desktop_links_linux.py --log .cache/ci/desktop-links-x11.log
@@ -52,3 +54,4 @@ timeout 90 _build/default/examples/bridge/main.exe
     timeout 90 _build/default/examples/container_query/main.exe --self-test
     timeout 90 ./scripts/gpuio exec cargo test --locked -p gpuio-native --features native-tests --test native_editor
     timeout 90 ./scripts/gpuio exec cargo test --locked -p gpuio-native --features native-tests --test native_ui
+exit "$retained_status"

@@ -689,7 +689,9 @@ val grid
   -> 'action t Core.Or_error.t
 
 (** One controller identifies one placement across a window tree. Initial text is
-    read only on native creation; use explicit editor commands for later edits. *)
+    read only on native creation; use explicit editor commands for later edits.
+    Assign [Source_code] editors a bounded height or a flex slot in a bounded
+    parent so they can scroll. *)
 val text_input
   :  ?style:Style.t
   -> ?initial_text:string
@@ -1479,6 +1481,18 @@ val toast_stack
   -> 'action t Core.Or_error.t
 
 module Expert : sig
+  (** Eio integration hook. The caller must check the document and window
+      belong to the same native session. The retained document publishes source
+      revisions through its document subscription. Use correlated requests for
+      source snapshots and search results. *)
+  val retained_source_editor
+    :  ?style:Style.t
+    -> controller:Key.t
+    -> config:Text_input.Config.t
+    -> document:Editor_document.Handle.t
+    -> unit
+    -> 'action t Core.Or_error.t
+
   type 'action table =
     { source_key : Key.t option
     ; config : Table.Config.t
@@ -1734,6 +1748,7 @@ module Expert : sig
       | Button
       | Input
       | Textarea
+      | Source_editor
       | Checkbox
       | Switch
       | Radio_group
@@ -1846,10 +1861,12 @@ module Expert : sig
   type 'action editor_callback =
     | Editor_events of (Text_input.Event.t -> 'action)
     | Picker_query
+    | Retained_source
 
   type 'action editor =
     { controller : Key.t
     ; config : Text_input.Config.t
+    ; document : Editor_document.Handle.t option
     ; frame : Input_frame.t option
     ; on_event : 'action editor_callback
     }

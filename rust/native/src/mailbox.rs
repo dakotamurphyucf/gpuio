@@ -129,6 +129,24 @@ fn event_bytes(event: &Event) -> usize {
         Event::EditorResult(_, _, _, EditorResult::SearchReplaced(editor, search, _)) => {
             editor.text.len() + search.query.len()
         }
+        Event::EditorDocumentResponse(_, response) => {
+            use gpuio_protocol::editor_document::{MAX_IDENTITY_BYTES, Response};
+            match response {
+                Response::Snapshot(snapshot) | Response::Recovered(snapshot) => {
+                    snapshot.text.len() + 2 * MAX_IDENTITY_BYTES
+                }
+                Response::SavePrepared(save) => save.text.len() + 2 * MAX_IDENTITY_BYTES,
+                Response::Opened(handle) => handle.id.len(),
+                Response::SaveAcknowledged(_)
+                | Response::Closed
+                | Response::Failed(_)
+                | Response::RevisionAdvanced(_)
+                | Response::ResnapshotRequired
+                | Response::ChangesCancelled
+                | Response::HighlightsSet => 0,
+            }
+        }
+        Event::EditorDocumentMountRejected(_, _, handle, _) => handle.id.len(),
         _ => 0,
     }
 }
@@ -259,8 +277,9 @@ impl Mailbox {
         )
     }
 
-    /// Successful submission reserves a response. Backpressure is synchronous and
-    /// leaves the message unsubmitted; the caller retains its desired UI state.
+    /// Successful submission reserves a response, except for withdrawal of
+    /// an existing editor wait. Backpressure is synchronous and leaves the
+    /// message unsubmitted. The caller retains its desired UI state.
     pub fn submit(&mut self, message: Message, bytes: usize) -> Result<(), ErrorCode> {
         if self.closed {
             return Err(ErrorCode::Closed);
@@ -268,9 +287,13 @@ impl Mailbox {
         if bytes > MAX_MESSAGE_BYTES {
             return Err(ErrorCode::LimitExceeded);
         }
+        let expects_response = !matches!(
+            &message,
+            Message::EditorDocument(_, gpuio_protocol::editor_document::Request::CancelChanges)
+        );
         if self.commands.len() >= MAX_COMMANDS
             || self.command_bytes + bytes > MAX_COMMAND_BYTES
-            || self.reserved + self.responses >= MAX_RESPONSES
+            || (expects_response && self.reserved + self.responses >= MAX_RESPONSES)
         {
             return Err(ErrorCode::Busy);
         }
@@ -281,7 +304,7 @@ impl Mailbox {
         }
         self.command_bytes += bytes;
         self.peak_command_bytes = self.peak_command_bytes.max(self.command_bytes);
-        self.reserved += 1;
+        self.reserved += usize::from(expects_response);
         self.commands.push_back(Queued { message, bytes });
         Ok(())
     }
@@ -874,6 +897,7 @@ impl Mailbox {
             | Event::Closed(_, id)
             | Event::Accepted(id, _)
             | Event::Rejected(id, ..)
+            | Event::EditorDocumentMountRejected(id, ..)
             | Event::ListRetained(id, ..)
             | Event::Rendered(id, _)
             | Event::FrameRequested(_, id, _)
@@ -946,6 +970,7 @@ impl Mailbox {
             | Event::Failed(..)
             | Event::AssetResponse(..)
             | Event::DocumentResponse(..)
+            | Event::EditorDocumentResponse(..)
             | Event::ChartResponse(..)
             | Event::CanvasResponse(..)
             | Event::Stopped => false,
@@ -984,8 +1009,10 @@ impl Mailbox {
                     self.binding_bytes -= event_bytes(&output.event);
                 }
             }
-            if let Event::Accepted(id, _) | Event::Rejected(id, ..) | Event::ListRetained(id, ..) =
-                output.event
+            if let Event::Accepted(id, _)
+            | Event::Rejected(id, ..)
+            | Event::ListRetained(id, ..)
+            | Event::EditorDocumentMountRejected(id, ..) = output.event
             {
                 self.in_flight.remove(&id);
             }
@@ -1021,6 +1048,47 @@ impl Mailbox {
 #[cfg(test)]
 mod tree_typeahead_tests {
     use super::*;
+    #[test]
+    fn abandoning_an_editor_wait_needs_no_extra_response_slot() {
+        use gpuio_protocol::editor_document::{Handle, Request, Response};
+        let mut mailbox = Mailbox::default();
+        let handle = Handle {
+            id: "test".into(),
+            incarnation: 1,
+        };
+        for id in 1..=MAX_RESPONSES as i64 {
+            mailbox
+                .submit(
+                    Message::EditorDocument(id, Request::AwaitChanges(handle.clone(), 0)),
+                    1,
+                )
+                .unwrap();
+            let _ = mailbox.pop().expect("parked await request");
+        }
+        mailbox
+            .submit(Message::EditorDocument(1, Request::CancelChanges), 1)
+            .unwrap();
+        assert_eq!(mailbox.reserved, MAX_RESPONSES);
+        assert!(matches!(
+            mailbox.pop(),
+            Some(Message::EditorDocument(1, Request::CancelChanges))
+        ));
+        mailbox.respond(Event::EditorDocumentResponse(1, Response::ChangesCancelled));
+        assert_eq!(
+            mailbox.drain(1),
+            vec![Event::EditorDocumentResponse(1, Response::ChangesCancelled)]
+        );
+        assert_eq!(mailbox.reserved, MAX_RESPONSES - 1);
+        mailbox
+            .submit(Message::EditorDocument(1, Request::CancelChanges), 1)
+            .unwrap();
+        assert!(matches!(
+            mailbox.pop(),
+            Some(Message::EditorDocument(1, Request::CancelChanges))
+        ));
+        assert_eq!(mailbox.reserved, MAX_RESPONSES - 1);
+    }
+
     #[test]
     fn text_is_charged_and_relative_searches_are_not_coalesced() {
         let text = "a".repeat(256);

@@ -9,9 +9,8 @@ pub use crate::toast::*;
 use crate::{HandlerId, NodeId, WindowId};
 use binprot::macros::BinProtWrite;
 
-// Unpublished exact epoch 3 adds MenuButton observation/placement, split coordination,
-// and Link loading beyond epoch 2 button presentation.
-pub const VERSION: i64 = 3;
+// Exact epoch 7 adds bounded source revision waits and cancellation.
+pub const VERSION: i64 = 7;
 pub const CAP_TREE: i64 = 1;
 pub const CAP_NATIVE_STYLES: i64 = 2;
 pub const CAP_FRAME_EVENTS: i64 = 4;
@@ -217,6 +216,7 @@ pub enum Kind {
     CarouselTrack,
     CarouselTrackGroup,
     SplitGroup,
+    SourceEditor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BinProtWrite)]
@@ -850,6 +850,7 @@ pub enum Op {
     SetPaletteLayout(NodeId, Option<crate::palette_layout::Config>),
     SetPaletteObserved(NodeId, bool),
     SetIconTransform(NodeId, Option<crate::icon_transform::Transform>),
+    SetEditorDocument(NodeId, crate::editor_document::Handle),
 }
 
 #[derive(Clone, Debug, PartialEq, BinProtWrite)]
@@ -899,6 +900,7 @@ pub enum Message {
         HandlerId,
         crate::menu_command::Command,
     ),
+    EditorDocument(i64, crate::editor_document::Request),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BinProtWrite)]
@@ -1179,5 +1181,12 @@ pub enum Event {
         NodeId,
         HandlerId,
         crate::menu_command::Response,
+    ),
+    EditorDocumentResponse(i64, crate::editor_document::Response),
+    EditorDocumentMountRejected(
+        WindowId,
+        i64,
+        crate::editor_document::Handle,
+        crate::editor_document::MountError,
     ),
 }

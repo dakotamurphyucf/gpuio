@@ -1,0 +1,200 @@
+# Retained source editor documents
+
+The native application session owns open source documents. Each document has a
+caller-provided logical ID and a native incarnation. Its editor placement uses
+the exact window and node generations. The application supplies the source
+bytes and backing version, performs persistence, and chooses how to resolve a
+conflict. Save and reload guards cover the source revision and the persisted
+checkpoint of the captured document incarnation.
+
+A retained tab keeps one native editor instance with its draft and undo
+history. Use `Gpuio_eio.Editor_document.View.create` with a source editor
+configuration inside `View.tab_panel`. Moving between active and inactive
+tabs keeps their placements. A document can own one mounted source editor
+across the application, including a hidden tab. Register
+`App.Window.on_editor_document_mount_error` to receive the offending handle
+and `Already_mounted` or `Stale_document`. The last accepted native tree and
+its lifecycles remain current. The runtime reports an unchanged invalid
+placement once. Fix the desired view and, for a transfer between windows,
+await detachment before mounting the new placement.
+
+Removing the view or closing its window transfers the committed draft and
+selection to the session. An incomplete composition is cancelled during the
+transfer, restoring the pre-mark bytes and selection and advancing the source
+revision. Once the platform commits marked text, the draft keeps the committed
+bytes and subsequent edits, even when the platform omits a separate unmark
+callback. The application can read or save a detached document, mount it
+again, or close it. A remount restores the draft and selection, uses a new
+view lease and starts a fresh undo history, including when the caller reuses
+the same view key. Effects that require an attachment use the corresponding
+document snapshot to bind the action to that exact native view.
+
+## Atomic edits and navigation
+
+Capture an attached snapshot with `Gpuio_eio.Editor_document.read`. Build edit
+values with `Gpuio.Editor_document.Edit.create`, which takes a half-open UTF-8
+byte range and a replacement. `Gpuio.Editor_document.Edit_batch.create` sorts
+ranges into source order and accepts up to 128 disjoint ranges with distinct
+starts. Adjacent ranges are allowed. An empty range inserts at its offset. All
+endpoints refer to the one original source revision. Byte offsets may fall
+between Unicode code points within a grapheme. Exact UTF-8 bytes and line endings are preserved.
+
+The `Gpuio_eio.Editor_document.apply_edits` effect takes the batch, snapshot and
+a directed post-edit selection. Native validation checks every range, the
+output size and the selection before touching the editor. A selection endpoint
+must be a UTF-8 byte boundary outside a CRLF pair. A changed source advances the
+revision once, and one undo restores the entire source and prior selection.
+Redo restores the edited selection. If the whole history group cannot replay
+within the remaining revision range, the view command returns `Limit_exceeded`
+and preserves source, selection and both history stacks. A bytes-identical edit
+changes only the selection, including at the maximum revision. A valid batch that changes bytes
+at the maximum revision returns `Revision_exhausted` before mutation. The total
+replacement bytes and final source each have the same 262,144-byte limit.
+
+The `Gpuio_eio.Editor_document.navigate` effect sets a validated selection
+without advancing the source revision, even at the maximum revision. `Reveal`
+also brings the head into the native viewport on layout and leaves focus alone.
+An enabled hidden view still supports edits and `Select`. Its `Reveal`
+returns `View_hidden`. An editor disabled by its own configuration or an
+ancestor returns `Not_editable` for editing and either navigation action.
+Read-only views allow navigation and reject editing with `Not_editable`.
+
+Both commands bind the exact document incarnation, source revision and
+placement. Save acknowledgements do not invalidate an unchanged source
+revision. Removed or remounted views return `Stale_view`. A closed or replaced
+document incarnation returns `Stale_document` and a closed session returns
+`Closed`. A newer source returns `Stale_revision`. An active mark returns
+`Composing`, preserving its bytes and history. Errors leave the draft intact.
+
+## Asynchronous source revision notifications
+
+A consumer can capture a source snapshot with
+`Gpuio_eio.Editor_document.Changes.resnapshot` and obtain its exact cursor with
+`Changes.cursor snapshot`. A cursor belongs to the application's document
+incarnation and covers its source bytes through that revision. Save
+acknowledgements, focus, selection and placement can change without advancing
+the source revision. Marked-text edits advance the revision and a commit or
+cancellation advances it again, even if a commit keeps the marked bytes.
+Inspect the snapshot's composition status before starting work that needs
+committed bytes. A client that sees a composing snapshot can wait from its
+cursor for the commit or another change.
+
+In an Eio fiber on the UI domain, call `Changes.await document ~after`. When it
+returns `Advanced through`, the interval contains native progress after
+`after` through `through`, possibly coalescing several native revisions.
+Notifications carry only the new cursor and expose no historical text or byte
+deltas. A reader can update a single local latest-revision value to invalidate
+outdated work, fan out to independent features, and call `resnapshot` once
+when it is ready to analyze current source. Start again at the snapshot's
+cursor. An edit arriving during analysis is still observable after that cursor.
+Guard any application of results with the captured snapshot.
+
+The journal holds the last 32 observation intervals per open document, with
+at most 8 KiB of retained revision endpoints across all 32 open documents.
+`Resnapshot_required` signals that the requested cursor fell behind the
+retained boundary. Obtain a fresh snapshot and use its cursor for the next
+wait. One parked waiter per document reserves a normal bridge response.
+A second concurrent waiter receives `Busy`. Eio cancellation withdraws
+the exact correlation before a replacement request issued after the canceled
+call unwinds. Closing the document or session resolves a pending wait with
+`Closed` when its fiber is still active. Canceling the fiber's scope follows
+normal Eio cancellation. Detach and remount keep the journal and pending wait. Reopening a
+logical ID creates a fresh journal and invalidates its former cursors.
+At the maximum revision, the journal does no further arithmetic and the
+current cursor can wait for cancellation or close.
+
+## Revision-bound foreground spans
+
+Capture an attached, unmarked snapshot with `Editor_document.Changes.resnapshot`
+before starting lexical or semantic analysis. For each result, construct a
+`Gpuio.Editor_document.Highlight.Span.t` with an opaque
+`Gpuio.Color_value.Rgba.t` and a nonempty half-open byte range. Map any
+embedded-language offsets to the whole source before constructing spans.
+Endpoints can fall between scalars inside a grapheme, and both endpoints
+must be UTF-8 boundaries outside a CRLF pair. Native shaping determines how
+a glyph cluster is painted.
+
+`Highlight.Spans.create` sorts up to 4,096 disjoint spans within one layer.
+Pass the complete layer to `Gpuio_eio.Editor_document.set_highlights` using
+the same snapshot as `~if_current`. Submit `Highlight.Spans.empty` to clear
+that layer. Semantic foreground wins where it overlaps lexical foreground.
+Uncovered bytes keep existing native syntax colors. Both layers work with
+or without a native highlighter, and existing font properties, backgrounds
+and underlines remain available. The command acknowledges acceptance and
+schedules a redraw. It emits no source revision notification.
+
+Stale snapshots and invalid ranges leave either layer intact. Replacing one
+layer preserves the other. A source revision advance, including IME input,
+undo, redo, or same-text reload, retires both layers. Active composition
+rejects new spans. Selection, save acknowledgement, and hiding a retained
+attachment preserve spans. A remounted editor has a new lease and starts
+with no spans. Resnapshot before applying results to it. A hidden retained,
+read-only, or disabled editor can accept presentation updates.
+
+Only the attached view holds foreground spans. At full capacity each layer
+holds 48 KiB of native span data inside the mounted editor budget. The
+request carries no source text and respects the bridge envelope. Revision
+notifications and detached drafts carry no highlighting payload.
+
+## Save and reload
+
+Save preparation captures unmarked source bytes and their backing version.
+Successful acknowledgement of that exact revision establishes the clean
+checkpoint. Subsequent undo and redo compare exact bytes to the persisted
+source. A late successful acknowledgement returns `Saved_earlier` and leaves
+the current revision dirty. The next unmarked source revision can compare
+against the newly persisted bytes. A write conflict or failure consumes the
+matched capture and reports its own outcome. The draft and prior checkpoint
+remain available for the application's next decision. Open with an unbacked
+document for a new file. Save preparation returns the backing version along
+with the exact bytes. Compare that version during the application's write and
+acknowledge the capture with the outcome of that write.
+
+Reload requires a current source/checkpoint guard and an explicit dirty
+policy. It rejects active composition and an outstanding save. Successful
+reload installs the supplied backing version, resets selection and history
+and advances both counters. Closing a document follows view detachment. An
+exact close can require clean state, discard, or deliver a recovery snapshot
+before releasing the document. Close also rejects an outstanding save so the
+application can acknowledge the write and make a fresh close decision.
+
+## Bounds
+
+The paired value encodings keep the existing source limit of 262,144 UTF-8
+bytes without NUL. A logical ID and a backing version each allow 1–256 UTF-8
+bytes without NUL. Rust fixtures exercise their maximum lengths, full-width
+counters, attached window/node generations and source selections.
+
+| Encoded value | Maximum bytes |
+| --- | ---: |
+| Open request | 262,669 |
+| Reload request | 262,696 |
+| Attached snapshot response | 262,755 |
+| Save preparation response | 262,705 |
+
+The 1,048,576-byte bridge envelope accommodates each value with room for
+correlation and batch metadata. Each request or response carries at most one
+full source. Existing live-editor limits include 2 MiB of history, an 8 MiB
+reservation per mounted editor, 64 MiB per window and 256 MiB per session.
+The retained registry reserves a further 1 MiB per open document
+within the shared session budget, up to 32 open documents. This covers the
+detached draft, persisted checkpoint, pending capture and transfer scratch.
+
+The native document registry and public view API are exercised by the source
+editor example's `--retained-document-self-test`. The native harness's
+`--retained-background` mode drives the marked-text callback on a hidden
+window and checks marked-text rejection, committed draft restoration and window-close
+transfer. It also paints the hidden editor to verify two-axis reveal and checks
+undo and redo at the source-size limit.
+
+On macOS, run that native harness with `--features native-image-tests` to
+exercise live foreground layering through Metal readback. The fixture uses
+both the stock editor without a grammar and an injected baseline syntax
+highlighter. It also checks IME cancellation and unmark through the native
+text-input callbacks. The scrolled fixture verifies clipped highlights and
+checks the visible selection and caret bounds against the same frame's
+accessibility cells and the AppKit range frame.
+
+[Native text input example](../../examples/text_input/README.md)
+
+[Native source editor qualification](../evidence/native-source-editor-qualification.md)

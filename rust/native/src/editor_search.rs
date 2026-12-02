@@ -1,5 +1,5 @@
 use gpui::{Context, Window};
-use gpui_base::input::{InputBaseState, InputModeKind, TextareaState};
+use gpui_base::input::{InputBaseState, InputModeKind};
 use gpuio_protocol::{editor_search::*, v1::*};
 
 pub(super) fn capture<M: InputModeKind>(state: &InputBaseState<M>) -> Snapshot {
@@ -36,13 +36,13 @@ pub(super) fn capture<M: InputModeKind>(state: &InputBaseState<M>) -> Snapshot {
     }
 }
 
-fn replace(
-    state: &mut TextareaState,
+fn replace<M: InputModeKind>(
+    state: &mut InputBaseState<M>,
     stamp: Stamp,
     replacement: &str,
     all: bool,
     window: &mut Window,
-    cx: &mut Context<TextareaState>,
+    cx: &mut Context<InputBaseState<M>>,
 ) -> Result<EditorResult, EditorError> {
     if stamp.editor_revision != state.bridge_revision() {
         return Err(EditorError::StaleRevision);
@@ -96,13 +96,13 @@ fn replace(
     ))
 }
 
-pub(super) fn command(
-    state: &mut TextareaState,
+pub(super) fn command<M: InputModeKind>(
+    state: &mut InputBaseState<M>,
     command: &Command,
     disabled: bool,
     focus_allowed: bool,
     window: &mut Window,
-    cx: &mut Context<TextareaState>,
+    cx: &mut Context<InputBaseState<M>>,
 ) -> EditorResult {
     if !matches!(
         command,
