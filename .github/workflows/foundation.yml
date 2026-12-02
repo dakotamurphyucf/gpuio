@@ -92,6 +92,13 @@ jobs:
           # but start this job's native feature builds without stale outputs.
           python3 scripts/ci_storage.py --discard-restored-target 2>&1 | tee .cache/ci/storage-start.log
       - name: Bootstrap isolated environment
+        env:
+          # Keep Git maintenance foreground while opam traverses its repo (ocaml/opam#7031).
+          GIT_CONFIG_COUNT: "2"
+          GIT_CONFIG_KEY_0: maintenance.autoDetach
+          GIT_CONFIG_VALUE_0: "false"
+          GIT_CONFIG_KEY_1: gc.autoDetach
+          GIT_CONFIG_VALUE_1: "false"
         run: |
           mkdir -p .cache/ci
           ./scripts/gpuio bootstrap 2>&1 | tee .cache/ci/bootstrap.log
