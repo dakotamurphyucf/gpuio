@@ -8,6 +8,7 @@
 (dirs :standard \ scratch)
 
 ; Cargo resolves every workspace member and local patch, even for a single -p build.
+
 (alias
  (name cargo-workspace-inputs)
  (deps
