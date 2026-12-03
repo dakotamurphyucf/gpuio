@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Drive the public retained assistance example with macOS AX, keyboard and IME."""
 import argparse
+from contextlib import suppress
 import ctypes as C
 import hashlib
 import json
@@ -134,6 +135,57 @@ def exercise(mac, child, log_path, output):
         finally:
             mac.release(node)
 
+    def hover_reflow_geometry(stage, intended, previous_panel=None):
+        create = mac.cg.CGEventCreate
+        create.restype, create.argtypes = C.c_void_p, [C.c_void_p]
+        location = mac.cg.CGEventGetLocation
+        location.restype, location.argtypes = mouse.Point, [C.c_void_p]
+        event = create(None)
+        assert event
+        try:
+            cursor = location(event)
+            cursor = (cursor.x, cursor.y)
+        finally:
+            mac.release(event)
+        window = mac.window(TITLE)
+        editor = mac.find(TITLE, EDITOR, ROLE)
+        hover = mac.find(TITLE, "Hover information")
+        try:
+            frame = element_rect(mac, window) if window else None
+            panel = element_rect(mac, hover) if hover else None
+            anchor = Geometry(mac, editor).bounds(at_offset, 1) if editor else None
+        finally:
+            for node in (window, editor, hover):
+                if node:
+                    mac.release(node)
+
+        def contains(bounds, point):
+            if bounds is None:
+                return None
+            x, y, width, height = bounds
+            return x <= point[0] < x + width and y <= point[1] < y + height
+
+        def overlap(left, right):
+            if left is None or right is None:
+                return None
+            x, y = max(left[0], right[0]), max(left[1], right[1])
+            width = max(0, min(left[0] + left[2], right[0] + right[2]) - x)
+            height = max(0, min(left[1] + left[3], right[1] + right[3]) - y)
+            return (x, y, width, height)
+
+        with (output / "hover-reflow-geometry.jsonl").open("a") as stream:
+            stream.write(json.dumps({
+                "stage": stage, "window": frame, "anchor": anchor, "panel": panel,
+                "previousPanel": previous_panel, "overlap": overlap(panel, previous_panel),
+                "intendedScreenPoint": intended, "actualScreenCursor": cursor,
+                "cursorIsInWindow": contains(frame, cursor),
+                "cursorIsInPanel": contains(panel, cursor),
+                "screenCursorOwner": mouse.owner_at(cursor)["actual_pid"],
+                "fixturePid": child.pid,
+                "cursorWindowLocal": (cursor[0] - frame[0], cursor[1] - frame[1]) if frame else None,
+                "presented": occurrences("GPUIO_ASSISTANCE_PRESENTED hover"),
+            }) + "\n")
+
     def enter_hover_panel(source_point, panel):
         x, y, width, height = panel
         source_x, source_y = source_point
@@ -141,12 +193,15 @@ def exercise(mac, child, log_path, output):
         edge = y + height if source_y >= y + height else y
         for step in range(1, 13):
             line_y = source_y + (edge - source_y) * step / 12
-            mouse.send(5, (source_x, line_y))
+            point = (source_x, line_y)
+            mouse.check_owner(point)
+            mouse.send(5, point)
             assert found("Hover information"), "hover retired while crossing the source-to-panel gap"
         inside = (source_x, y + height / 2)
         mouse.check_owner(inside)
         mouse.send(5, inside)
         wait(lambda: found("Hover information") and found(HOVER), "pointer inside the painted hover")
+        return inside
 
     def command(key, operation):
         entry = f"GPUIO_ASSISTANCE_REQUEST {operation}"
@@ -239,12 +294,21 @@ def exercise(mac, child, log_path, output):
     assert value() == SOURCE and focused() and select() == [at_offset, 0]
     screenshot(mac, output / "hover.png", title=TITLE)
     panel = hover_panel()
-    enter_hover_panel(source_point, panel)
+    inside = enter_hover_panel(source_point, panel)
     screenshot(mac, output / "hover-panel.png", title=TITLE)
     results = occurrences("GPUIO_ASSISTANCE_PRESENTED hover")
+    hover_reflow_geometry("beforeResize", inside, panel)
     resize(390., 425.)
-    wait(lambda: found("Hover information") and hover_panel() != panel,
-         "stationary pointer inside the newly painted compact panel")
+    hover_reflow_geometry("afterResize", inside, panel)
+    try:
+        wait(lambda: found("Hover information") and hover_panel() != panel,
+             "stationary pointer inside the newly painted compact panel")
+    except RuntimeError:
+        with suppress(Exception):
+            hover_reflow_geometry("reflowFailure", inside, panel)
+            screenshot(mac, output / "hover-panel-reflow-failed.png", title=TITLE)
+        raise
+    hover_reflow_geometry("retainedAfterResize", inside, panel)
     assert occurrences("GPUIO_ASSISTANCE_PRESENTED hover") == results
     assert value() == SOURCE and focused() and select() == [at_offset, 0]
     screenshot(mac, output / "hover-panel-reflow.png", title=TITLE)
