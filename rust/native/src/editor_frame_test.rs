@@ -479,3 +479,76 @@ fn rejected_frame_clear_preserves_selection_revision_and_history() {
         })
     });
 }
+
+struct FocusProbe {
+    handle: gpui::FocusHandle,
+    events: [usize; 5],
+}
+
+impl gpui::Render for FocusProbe {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        gpui::div().size_full().track_focus(&self.handle)
+    }
+}
+
+#[test]
+fn focus_draw_prunes_retired_observers_and_keeps_live_transitions() {
+    let mut app = TestAppContext::single();
+    let (root, cx) = app.add_window_view(|window, cx| {
+        let handle = cx.focus_handle();
+        cx.on_focus(&handle, window, |this: &mut FocusProbe, _, _| {
+            this.events[0] += 1;
+        })
+        .detach();
+        cx.on_focus_in(&handle, window, |this, _, _| this.events[1] += 1)
+            .detach();
+        cx.on_blur(&handle, window, |this, _, _| this.events[2] += 1)
+            .detach();
+        cx.on_focus_out(&handle, window, |this, _, _, _| this.events[3] += 1)
+            .detach();
+        cx.on_focus_lost(window, |this, _, _| this.events[4] += 1)
+            .detach();
+        FocusProbe {
+            handle,
+            events: [0; 5],
+        }
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+
+    for turn in 1..=8 {
+        let (retired, retired_callback) = cx.update(|window, app| {
+            let handle = root.read(app).handle.clone();
+            let owner = app.new(|_| ());
+            let callback = std::rc::Rc::new(|| panic!("a retired focus observer fired"));
+            let released = std::rc::Rc::downgrade(&callback);
+            owner.update(app, |_, cx| {
+                let call = callback.clone();
+                cx.on_focus(&handle, window, move |_, _, _| call()).detach();
+                let call = callback.clone();
+                cx.on_focus_in(&handle, window, move |_, _, _| call())
+                    .detach();
+                let call = callback.clone();
+                cx.on_blur(&handle, window, move |_, _, _| call()).detach();
+                let call = callback.clone();
+                cx.on_focus_out(&handle, window, move |_, _, _, _| call())
+                    .detach();
+                cx.on_focus_lost(window, move |_, _, _| callback()).detach();
+            });
+            (owner.downgrade(), released)
+        });
+        // Deferred subscription activation holds the owner through its update.
+        assert!(retired.upgrade().is_none());
+        assert!(retired_callback.upgrade().is_some());
+        cx.update(|window, app| {
+            window.focus(&root.read(app).handle.clone(), app);
+            window.draw(app).clear(app);
+        });
+        cx.update(|window, app| {
+            window.blur(app);
+            window.draw(app).clear(app);
+            assert_eq!(root.read(app).events, [turn; 5]);
+        });
+        assert!(retired_callback.upgrade().is_none());
+    }
+}
