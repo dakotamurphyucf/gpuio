@@ -199,6 +199,6 @@ fn atomic_operation_and_capability_match_independent_ocaml_fixture() {
     Message::Hello(VERSION, CAP_PROGRESS_PRESENTATION)
         .binprot_write(&mut hello)
         .unwrap();
-    assert_eq!(hello, vec![0, 7, 252, 0, 0, 0, 0, 0, 0, 0, 8]);
+    assert_eq!(hello, vec![0, 8, 252, 0, 0, 0, 0, 0, 0, 0, 8]);
     assert_eq!(CAPABILITIES, i64::MAX);
 }
