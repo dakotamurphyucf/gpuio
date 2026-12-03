@@ -3547,11 +3547,14 @@ let palette_query_chrome
       ~states:[ Base ]
       ~properties:(Row_gap :: Column_gap :: surface)
   in
+  let field_properties : Style.Property.Name.t list =
+    [ Min_height; Foreground; Font_size; Font_weight ]
+  in
   let%map () =
     Style.Expert.validate_scope
       field_style
       ~states:[ Base; Focused ]
-      ~properties:([ Min_height; Foreground; Font_size; Font_weight ] @ surface)
+      ~properties:(field_properties @ surface)
   in
   { leading; trailing; row_style; field_style }
 ;;
