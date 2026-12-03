@@ -472,6 +472,11 @@ Generated from [coverage.json](coverage.json). Read the [review guide](coverage-
 
 | Source parts | Role | Walkthrough | Review |
 | --- | --- | --- | --- |
+| [assistance_answers.ml](text_input/assistance_answers.ml), [editor_assistance_test.ml](text_input/editor_assistance_test.ml) | test-support | [editor_assistance_test.md](text_input/editor_assistance_test.md) | reviewed |
+| [editor_completion_test.ml](text_input/editor_completion_test.ml) | test-support | [editor_completion_test.md](text_input/editor_completion_test.md) | reviewed |
+| [editor_diagnostics_test.ml](text_input/editor_diagnostics_test.ml) | test-support | [editor_diagnostics_test.md](text_input/editor_diagnostics_test.md) | reviewed |
+| [editor_information_test.ml](text_input/editor_information_test.ml) | test-support | [editor_information_test.md](text_input/editor_information_test.md) | reviewed |
+| [editor_navigation_test.ml](text_input/editor_navigation_test.ml) | test-support | [editor_navigation_test.md](text_input/editor_navigation_test.md) | reviewed |
 | [main.ml](text_input/main.ml) | application-entry | [main.md](text_input/main.md) | reviewed |
 | [retained_document_test.ml](text_input/retained_document_test.ml) | test-support | [retained_document_test.md](text_input/retained_document_test.md) | reviewed |
 ## toasts
@@ -513,5 +518,6 @@ Generated from [coverage.json](coverage.json). Read the [review guide](coverage-
 | Source parts | Role | Walkthrough | Review |
 | --- | --- | --- | --- |
 | [main.ml](window_lifecycle/main.ml) | application-entry | [main.md](window_lifecycle/main.md) | reviewed |
+| [native_quit.ml](window_lifecycle/native_quit.ml) | test-support | [main.md](window_lifecycle/main.md) | reviewed |
 
-443 source files in 273 groups; 273 reviewed, 0 pending.
+450 source files in 279 groups; 279 reviewed, 0 pending.

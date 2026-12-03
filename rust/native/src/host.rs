@@ -108,6 +108,12 @@ pub(crate) mod document_view;
 mod drag_drop;
 #[path = "editor.rs"]
 mod editor;
+#[path = "editor_assistance_host.rs"]
+mod editor_assistance;
+#[path = "editor_completion_host.rs"]
+mod editor_completion;
+#[path = "editor_information_host.rs"]
+mod editor_information;
 #[cfg(all(test, feature = "native-image-tests"))]
 #[path = "editor_privacy_test.rs"]
 mod editor_privacy_test;
@@ -336,6 +342,9 @@ struct View {
     spinner_close: Option<gpui::Subscription>,
     text_shimmer_budget: crate::text_shimmer_budget::Shared,
     editors: BTreeMap<NodeId, editor::Instance>,
+    completion: Option<editor_completion::Active>,
+    information: Option<editor_information::Active>,
+    assistance_pointer: Option<editor_assistance::Pointer>,
     input_content: input_content_view::State,
     root_focus: Option<gpui::FocusHandle>,
     focus: focus::Shared,
@@ -567,6 +576,9 @@ impl View {
             spinner_close: None,
             text_shimmer_budget: Default::default(),
             editors: BTreeMap::new(),
+            completion: None,
+            information: None,
+            assistance_pointer: None,
             input_content: input_content_view::State::default(),
             root_focus: None,
             radios: BTreeMap::new(),
@@ -729,6 +741,31 @@ impl View {
         self.sync_choice_pickers(dirty, window, cx);
         self.sync_input_content(window, cx);
         self.sync_scrollbars(window, cx);
+        for editor in self.editors.values() {
+            editor.refresh_document_observations(window, cx);
+        }
+        self.refresh_completion(window, cx);
+        self.refresh_information(false, window, cx);
+    }
+
+    fn has_document_anchor_waiters(&self) -> bool {
+        self.session.borrow().tree(self.id).is_some_and(|tree| {
+            tree.editor_document_nodes().any(|node| {
+                self.editors
+                    .get(&node)
+                    .is_some_and(editor::Instance::has_anchor_waiter)
+            })
+        })
+    }
+
+    fn finish_document_anchor_paint(&self, window: &Window, cx: &App) {
+        if let Some(tree) = self.session.borrow().tree(self.id) {
+            for node in tree.editor_document_nodes() {
+                if let Some(editor) = self.editors.get(&node) {
+                    editor.refresh_anchor(window, cx);
+                }
+            }
+        }
     }
 
     fn editor_document_request(
@@ -1581,6 +1618,7 @@ impl Render for View {
         let tab_focus = self.focus.clone();
         let begin_focus = self.focus.clone();
         let program_begin = cx.entity().downgrade();
+        let assistance = program_begin.clone();
         let canvas_budget = self.canvas_budget.clone();
         let chart_budget = self.chart_budget.clone();
         let text_shimmer_budget = self.text_shimmer_budget.clone();
@@ -1682,6 +1720,9 @@ impl Render for View {
                         }
                         drag_drop::install_cleanup(drag_window, window, cx);
                         input_region::install_pointer_presence(input_pointer_inside, window);
+                        let _ = assistance.update(cx, |view, cx| {
+                            view.observe_assistance_pointer(window, cx);
+                        });
                     },
                 )
                 .absolute()
@@ -1879,6 +1920,12 @@ impl Render for View {
         }
         self.sync_input_content(window, cx);
         self.sync_scrollbars(window, cx);
+        if let Some(card) = self.render_information(window, cx) {
+            root = root.child(card);
+        }
+        if let Some(popup) = self.render_completion(window, cx) {
+            root = root.child(popup);
+        }
         let id = self.id;
         let session = self.session.clone();
         let transport = self.transport.clone();
@@ -1893,7 +1940,11 @@ impl Render for View {
                     // the complete effect cycle has painted; never request a frame.
                     if program_finish
                         .update(cx, |view, _| {
-                            !view.animation_programs.is_empty()
+                            view.completion.is_some()
+                                || view.information.is_some()
+                                || view.assistance_pointer.is_some()
+                                || view.has_document_anchor_waiters()
+                                || !view.animation_programs.is_empty()
                                 || !view.container_queries.is_empty()
                                 || !view.avatar_fallbacks.is_empty()
                                 || !view.carousels.is_empty()
@@ -1932,6 +1983,14 @@ impl Render for View {
                                 view.finish_split_group_paint(window, cx);
                                 view.finish_scrollbar_paint(window, cx);
                                 view.finish_layered_toast_paint(window, cx);
+                                view.finish_document_anchor_paint(window, cx);
+                                view.refresh_completion(window, cx);
+                                view.move_assistance_pointer(
+                                    Some(window.mouse_position()),
+                                    window,
+                                    cx,
+                                );
+                                view.refresh_information(true, window, cx);
                                 for owner in view.progresses.values() {
                                     owner.finish_frame();
                                 }
@@ -2394,6 +2453,40 @@ pub fn run(transport: Arc<Transport>) {
                                 Request::CancelChanges => {
                                     let progress = session.borrow_mut().editor_documents.cancel_changes(correlation);
                                     transport.editor_document_change(progress);
+                                    continue;
+                                }
+                                request @ (Request::Assistance(..) | Request::Anchor(..)) => {
+                                    let withdrawing = matches!(
+                                        request,
+                                        Request::Assistance(_, gpuio_protocol::editor_assistance::Request::CancelWait)
+                                            | Request::Anchor(_, gpuio_protocol::editor_anchor::Request::CancelWait)
+                                    );
+                                    let response = (|| {
+                                        let attachment = {
+                                            let session = session.borrow();
+                                            session.check_ready().map_err(|_| Error::Closed)?;
+                                            let handle = request.document().ok_or(Error::StaleView)?;
+                                            session.editor_documents.attachment(handle)?.ok_or(Error::StaleView)?
+                                        };
+                                        let window = windows.get(&attachment.window).ok_or(Error::Closed)?;
+                                        window
+                                            .update(cx, |view, window, cx| {
+                                                match request {
+                                                    Request::Assistance(document, request) => view.editor_assistance_request(
+                                                        document, attachment.node, request, correlation, window, cx,
+                                                    ),
+                                                    Request::Anchor(_, request) => view.editors.get(&attachment.node).ok_or(Error::StaleView)?.anchor_request(
+                                                        request, correlation, window, cx,
+                                                    ),
+                                                    _ => unreachable!("this branch dispatches mounted editor observations"),
+                                                }
+                                            })
+                                            .map_err(|_| Error::Closed)?
+                                    })();
+                                    if !withdrawing {
+                                        let response = response.unwrap_or_else(|error| Some(Response::Failed(error)));
+                                        transport.editor_document_change(response.map(|response| (correlation, response)));
+                                    }
                                     continue;
                                 }
                                 request => request,

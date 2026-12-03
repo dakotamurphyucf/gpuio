@@ -96,14 +96,21 @@ while the decision is pending. Duplicate requests coalesce. `Window.close` is
 an explicit force-close, bypasses the handler, cancels window work and
 invalidates delayed decisions. Closing one window leaves other drivers live.
 
-`App.request_quit` asks all live windows and waits for approval before initiating
-application shutdown. One denial keeps the application open. New windows are
-rejected while quit is pending. At most one close and one current quit waiter
+`App.set_quit_handler` supplies an optional app-owned decision for a normal
+Quit. The handler returns an asynchronous `Allow` or `Keep_open` effect on the
+UI domain. During that decision the app can reopen its workbench or create a
+confirmation window after its last window closes. App-owned work remains live.
+`Keep_open` ends the attempt. After `Allow`, `App.request_quit` asks all
+then-live windows for approval before initiating shutdown. New windows are
+rejected during the window decisions. With no app handler, Quit goes directly
+to the window decisions.
+
+Repeated Quit requests coalesce until the current attempt finishes. A denial
+keeps the application running. At most one close and one current quit waiter
 are retained per window, including repeated denied quit attempts while another
-window is still deciding. If an ordinary close is already pending, its decision
-is shared with the quit attempt; its original reason remains the handler's
-reason. Application policies must account for edits made while a decision is
-pending. `App.shutdown` is explicit force cleanup and bypasses decisions.
+window is still deciding. A pending ordinary close shares its original decision
+and reason with Quit. Late replies from retired attempts have no effect.
+`App.shutdown` forces cleanup without consulting either decision.
 
 The default exits after the last approved window close. With
 `exit_on_last_window=false`, application/conversation scopes can keep working
@@ -120,6 +127,13 @@ and returns `NSTerminateCancel`; approved quit uses GPUIO's embedded shutdown
 path so `App.run` returns. The adapter inherits GPUI's other delegate methods,
 holds the delegate alive, and restores its original class during cleanup. It
 never calls OCaml or borrows GPUI from the OS decision callback.
+
+A programmatic window close can produce a second native notification after its
+GPUI window slot has retired. The vendored GPUI callback checks that the exact
+slot is live before attempting a window update. A native close that arrives
+during an application or window update is delivered after that update, with
+the same system tab cleanup as a close outside an update. The existing macOS
+retained-editor smoke enables Rust library backtraces to cover teardown.
 
 `App.window_capabilities` explicitly reports that macOS supports this native
 quit decision. Linux application/menu commands can request asynchronous quit;

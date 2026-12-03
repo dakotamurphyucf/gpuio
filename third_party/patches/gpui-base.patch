@@ -21677,3 +21677,750 @@ index 00000000..e29b2e57
 +};
  pub use state::*;
  pub use textarea::{Textarea, TextareaState};
+--- a/src/input/base/element.rs
++++ b/src/input/base/element.rs
+@@ -1939,6 +1939,8 @@ impl<M: InputModeKind> Element for TextElement<M> {
+             source_revision: state.bridge_revision(),
+             masked: state.masked,
+             range_origin: Point::default(),
++            anchor_clip: None,
++            anchor_window_viewport: Default::default(),
+             visible_range,
+             visible_buffer_lines,
+             visible_line_byte_offsets,
+@@ -2676,6 +2678,18 @@ impl<M: InputModeKind> Element for TextElement<M> {
+             });
+         }
+ 
++        let anchor_window_viewport = window.viewport_size();
++        let anchor_clip = (window.element_opacity() > 0.0).then(|| {
++            let left = input_bounds.left() + prepaint.last_layout.line_number_width;
++            let text_bounds = Bounds::new(
++                point(left, input_bounds.top()),
++                size(
++                    (input_bounds.right() - left).max(px(0.)),
++                    input_bounds.size.height,
++                ),
++            );
++            window.content_mask().bounds.intersect(&text_bounds)
++        });
+         self.state.update(cx, |state, cx| {
+             let geometry_changed = state.last_bounds != Some(bounds)
+                 || state.input_bounds != input_bounds
+@@ -2686,6 +2700,8 @@ impl<M: InputModeKind> Element for TextElement<M> {
+                 });
+             let mut layout = prepaint.last_layout.clone();
+             layout.range_origin = origin + point(scroll_offset, px(0.));
++            layout.anchor_clip = anchor_clip;
++            layout.anchor_window_viewport = anchor_window_viewport;
+             state.last_layout = Some(layout);
+             state.last_layout_scroll_offset = prepaint.cursor_scroll_offset;
+             state.last_bounds = Some(bounds);
+--- a/src/input/base/layout.rs
++++ b/src/input/base/layout.rs
+@@ -1,6 +1,6 @@
+ use std::{ops::Range, rc::Rc};
+ 
+-use gpui::{Bounds, Half, Pixels, Point, ShapedLine, TextAlign, px};
++use gpui::{Bounds, Half, Pixels, Point, ShapedLine, Size, TextAlign, px};
+ 
+ use super::{WrappingIndent, display_map::LineLayout};
+ 
+@@ -16,6 +16,8 @@ pub(super) struct LastLayout {
+     pub(super) source_revision: i64,
+     pub(super) masked: bool,
+     pub(super) range_origin: Point<Pixels>,
++    pub(super) anchor_clip: Option<Bounds<Pixels>>,
++    pub(super) anchor_window_viewport: Size<Pixels>,
+     pub(super) visible_range: Range<usize>,
+     pub(super) visible_buffer_lines: Vec<usize>,
+     pub(super) visible_line_byte_offsets: Vec<usize>,
+--- a/src/input/base/state.rs
++++ b/src/input/base/state.rs
+@@ -376,6 +376,15 @@ impl ColumnarPoint {
+     }
+ }
+ 
++/// Why a retained range cannot currently anchor a screen surface.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum BridgeAnchorUnavailable {
++    /// No complete layout for this text and current viewport.
++    Unpainted,
++    /// One or more endpoints or fragments are outside the clip.
++    Clipped,
++}
++
+ /// The shared text-editing engine behind [`crate::input::InputState`],
+ /// [`crate::input::TextareaState`] and [`crate::input::EditorState`].
+ ///
+@@ -4008,6 +4017,44 @@ impl<M: InputModeKind> InputBaseState<M> {
+         self.text.slice(range)
+     }
+ 
++    /// Rejects ranges outside the original source or splitting a scalar or CRLF.
++    pub fn bridge_valid_source_range(&self, range: &Range<usize>) -> bool {
++        use super::source_highlights::is_source_boundary;
++        range.start <= range.end
++            && range.end <= self.text.len()
++            && is_source_boundary(&self.text, range.start)
++            && is_source_boundary(&self.text, range.end)
++    }
++
++    /// Bounds for a source range wholly visible in the current editor paint.
++    pub fn bridge_anchor_bounds(
++        &self,
++        range: &Range<usize>,
++        window: &Window,
++    ) -> Result<Bounds<Pixels>, BridgeAnchorUnavailable> {
++        use BridgeAnchorUnavailable::{Clipped, Unpainted};
++        let layout = self.last_layout.as_ref().ok_or(Unpainted)?;
++        if self.masked
++            || layout.source_revision != self.bridge_revision
++            || !self.focus_handle.is_rendered(window)
++            || layout.anchor_window_viewport != window.viewport_size()
++            || self.deferred_scroll_offset.is_some()
++            || self.scroll_offset() != self.last_layout_scroll_offset
++        {
++            return Err(Unpainted);
++        }
++        let clip = layout.anchor_clip.ok_or(Clipped)?;
++        let bounds = self.range_to_bounds(range).ok_or(Clipped)?;
++        (bounds.left() >= clip.left()
++            && bounds.left() < clip.right()
++            && bounds.right() <= clip.right()
++            && bounds.top() >= clip.top()
++            && bounds.bottom() <= clip.bottom()
++            && bounds.size.height > px(0.0))
++        .then_some(bounds)
++        .ok_or(Clipped)
++    }
++
+     /// Union of rendered glyph spans and endpoint carets for a UTF-8 source range.
+     /// Coordinates come from one completed paint, in window logical pixels, and
+     /// are not clipped. Both endpoints must be laid out (including overscan).
+--- a/src/input/editor/source_highlights.rs
++++ b/src/input/editor/source_highlights.rs
+@@ -102,6 +102,12 @@ impl SourceHighlights {
+     }
+ }
+ 
++/// Valid source coordinates never split a Unicode scalar or CRLF pair.
++pub(super) fn is_source_boundary(text: &Rope, offset: usize) -> bool {
++    text.is_char_boundary(offset)
++        && (offset == 0 || text.get_byte(offset) != Some(b'\n') || text.byte(offset - 1) != b'\r')
++}
++
+ pub(super) fn validate(
+     text: &Rope,
+     spans: &[SourceHighlightSpan],
+@@ -110,12 +116,6 @@ pub(super) fn validate(
+         return Err(SourceHighlightError::LimitExceeded);
+     }
+ 
+-    let valid_boundary = |offset| {
+-        text.is_char_boundary(offset)
+-            && (offset == 0
+-                || text.get_byte(offset) != Some(b'\n')
+-                || text.byte(offset - 1) != b'\r')
+-    };
+     let mut previous_end = 0;
+     for span in spans {
+         let start = span.start as usize;
+@@ -124,8 +124,8 @@ pub(super) fn validate(
+             || start >= end
+             || end > text.len()
+             || span.foreground > 0xff_ffff
+-            || !valid_boundary(start)
+-            || !valid_boundary(end)
++            || !is_source_boundary(text, start)
++            || !is_source_boundary(text, end)
+         {
+             return Err(SourceHighlightError::InvalidRange);
+         }
+--- a/src/input/base/element.rs
++++ b/src/input/base/element.rs
+@@ -2162,7 +2162,11 @@ impl<M: InputModeKind> Element for TextElement<M> {
+             let other_line_runs = vec![TextRun {
+                 len: line_number_len,
+                 font: style.font(),
+-                color: state.editor_style.muted_foreground,
++                color: state
++                    .source_gutter_foreground
++                    .map_or(state.editor_style.muted_foreground, |color| {
++                        color.opacity(0.75)
++                    }),
+                 background_color: None,
+                 underline: None,
+                 strikethrough: None,
+@@ -2170,7 +2174,9 @@ impl<M: InputModeKind> Element for TextElement<M> {
+             let current_line_runs = vec![TextRun {
+                 len: line_number_len,
+                 font: style.font(),
+-                color: state.editor_style.foreground,
++                color: state
++                    .source_gutter_foreground
++                    .unwrap_or(state.editor_style.foreground),
+                 background_color: None,
+                 underline: None,
+                 strikethrough: None,
+@@ -2355,7 +2361,15 @@ impl<M: InputModeKind> Element for TextElement<M> {
+         window: &mut Window,
+         cx: &mut App,
+     ) {
+-        let (focus_handle, show_cursor, disabled, selected_range, editor_style, editor_paddings) = {
++        let (
++            focus_handle,
++            show_cursor,
++            disabled,
++            selected_range,
++            editor_style,
++            editor_paddings,
++            source_gutter_background,
++        ) = {
+             let state = self.state.read(cx);
+             (
+                 state.focus_handle.clone(),
+@@ -2367,6 +2381,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
+                     .unwrap_or(*state.active_selection()),
+                 state.editor_style.clone(),
+                 state.editor_paddings,
++                state.source_gutter_background,
+             )
+         };
+         let focused = focus_handle.is_focused(window);
+@@ -2619,8 +2634,8 @@ impl<M: InputModeKind> Element for TextElement<M> {
+             // Always give it an opaque editor background when the theme does not
+             // provide a dedicated gutter color, and cover the complete gutter so
+             // text cannot show through its right-side spacing/fold-icon area.
+-            let gutter_bg = editor_style
+-                .editor_gutter_background
++            let gutter_bg = source_gutter_background
++                .or(editor_style.editor_gutter_background)
+                 .unwrap_or(editor_background);
+             let gutter_bounds = editor_gutter_bounds(
+                 input_bounds,
+--- a/src/input/base/state.rs
++++ b/src/input/base/state.rs
+@@ -5,7 +5,7 @@
+ use gpui::TextAlign;
+ use gpui::{
+     Action, App, AppContext, Bounds, ClipboardItem, Context, Edges, Entity, EntityInputHandler,
+-    EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
++    EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
+     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
+     Render, ScrollHandle, ScrollWheelEvent, SharedString, Styled as _, Subscription,
+     UTF16Selection, Window, actions, div, point, prelude::FluentBuilder as _, px,
+@@ -480,6 +480,8 @@ pub struct InputBaseState<M: InputModeKind> {
+     /// is rebuilt at the top of every render, which is what keeps it current
+     /// when the palette changes after the state was built.
+     pub(super) editor_style: InputEditorStyle,
++    pub(super) source_gutter_background: Option<Hsla>,
++    pub(super) source_gutter_foreground: Option<Hsla>,
+     pub(super) line_number_offset: usize,
+     /// What a consumer projected, kept verbatim so that resolution never
+     /// consumes its own output: resolving in place would fill the unset
+@@ -842,6 +844,8 @@ impl<M: InputModeKind> InputBaseState<M> {
+             mask_pattern: MaskPattern::default(),
+             mask_pattern_set: false,
+             editor_style: InputEditorStyle::default(),
++            source_gutter_background: None,
++            source_gutter_foreground: None,
+             line_number_offset: 0,
+             projected_editor_style: InputEditorStyle::default(),
+             diagnostic_popover: None,
+@@ -10093,6 +10097,23 @@ impl InputBaseState<crate::input::EditorMode> {
+         Ok(())
+     }
+ 
++    /// Project the resolved appearance of the retained editor onto its gutter.
++    #[doc(hidden)]
++    pub fn set_source_gutter_colors(
++        &mut self,
++        background: Option<Hsla>,
++        foreground: Option<Hsla>,
++        cx: &mut Context<Self>,
++    ) {
++        if self.source_gutter_background != background
++            || self.source_gutter_foreground != foreground
++        {
++            self.source_gutter_background = background;
++            self.source_gutter_foreground = foreground;
++            cx.notify();
++        }
++    }
++
+     /// Create a source-code editor state.
+     ///
+     /// Default options: line numbers on, tab size 2 with soft tabs, indent
+--- a/src/input/base/element.rs
++++ b/src/input/base/element.rs
+@@ -55,6 +55,48 @@ const MAX_HIGHLIGHT_LINE_LENGTH: usize = 10_000;
+ const FOLD_CHEVRON_RIGHT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#;
+ const FOLD_CHEVRON_DOWN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#;
+ 
++fn source_diagnostic_colors<M: InputModeKind>(
++    state: &InputBaseState<M>,
++    cx: &App,
++) -> crate::input::DiagnosticColors {
++    let background = state
++        .source_gutter_background
++        .unwrap_or(state.editor_style.background);
++    state
++        .editor_style
++        .diagnostics
++        .for_source(background, &crate::Theme::global(cx).tokens)
++}
++
++fn compose_source_diagnostics<M: InputModeKind>(
++    state: &InputBaseState<M>,
++    styles: Vec<(Range<usize>, HighlightStyle)>,
++    visible: Range<usize>,
++    cx: &App,
++) -> Option<Vec<(Range<usize>, HighlightStyle)>> {
++    let Some(diagnostics) = state.source_diagnostics() else {
++        return (!styles.is_empty()).then_some(styles);
++    };
++    let start = diagnostics
++        .runs
++        .partition_point(|span| span.range.end <= visible.start);
++    let colors = source_diagnostic_colors(state, cx);
++    let end = visible.end;
++    compose_decorations(
++        styles,
++        diagnostics.runs[start..]
++            .iter()
++            .take_while(|span| span.range.start < end)
++            .map(|span| {
++                (
++                    span.range.clone(),
++                    diagnostic_highlight_style(span.severity, colors),
++                )
++            }),
++        visible,
++    )
++}
++
+ fn compose_decorations(
+     mut styles: Vec<(Range<usize>, HighlightStyle)>,
+     decorations: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
+@@ -1514,6 +1556,60 @@ impl<M: InputModeKind> TextElement<M> {
+         lines
+     }
+ 
++    fn paint_source_diagnostic_points(
++        &self,
++        layout: &LastLayout,
++        origin: Point<Pixels>,
++        input_bounds: Bounds<Pixels>,
++        window: &mut Window,
++        cx: &App,
++    ) {
++        let state = self.state.read(cx);
++        let Some(diagnostics) = state.source_diagnostics() else {
++            return;
++        };
++        let Some(&start) = layout.visible_line_byte_offsets.first() else {
++            return;
++        };
++        let first = diagnostics
++            .points
++            .partition_point(|span| span.range.start < start);
++        let mut indices = diagnostics.points[first..].iter().peekable();
++        let colors = source_diagnostic_colors(state, cx);
++        let mut y = layout.visible_top;
++        for (line, &line_start) in layout.lines.iter().zip(&layout.visible_line_byte_offsets) {
++            let line_end = line_start + line.len();
++            while let Some(point_span) = indices.next_if(|span| span.range.start <= line_end) {
++                let Some(offset) = point_span.range.start.checked_sub(line_start) else {
++                    continue;
++                };
++                let Some(position) = line.position_for_index(offset, layout, false) else {
++                    continue;
++                };
++                let Some(color) = diagnostic_highlight_style(point_span.severity, colors)
++                    .underline
++                    .and_then(|underline| underline.color)
++                else {
++                    continue;
++                };
++                let position = origin + position + point(layout.line_number_width, y);
++                let marker = Bounds::new(
++                    position + point(px(0.), layout.line_height - px(4.)),
++                    size(px(2.), px(4.)),
++                );
++                let left = input_bounds.left() + layout.line_number_width;
++                if marker.left() >= left
++                    && marker.right() <= input_bounds.right()
++                    && marker.top() >= input_bounds.top()
++                    && marker.bottom() <= input_bounds.bottom()
++                {
++                    window.paint_quad(fill(marker, color));
++                }
++            }
++            y += line.size(layout.line_height).height;
++        }
++    }
++
+     /// First usize is the offset of skipped.
+     fn highlight_lines(
+         &mut self,
+@@ -1550,10 +1646,16 @@ impl<M: InputModeKind> TextElement<M> {
+                     compose_decoration_collections(
+                         Vec::new(),
+                         state.extras.decoration_layers().into_iter(),
+-                        visible_byte_range,
++                        visible_byte_range.clone(),
+                     )
+                 })
+                 .flatten();
++            let styles = compose_source_diagnostics(
++                state,
++                styles.unwrap_or_default(),
++                visible_byte_range,
++                cx,
++            );
+             return match state.source_highlights() {
+                 None => styles,
+                 Some(highlights) => {
+@@ -1664,6 +1766,8 @@ impl<M: InputModeKind> TextElement<M> {
+             .unwrap_or_default();
+         }
+         styles = gpui::combine_highlights(diagnostic_styles, styles).collect();
++        styles =
++            compose_source_diagnostics(state, styles, visible_byte_range, cx).unwrap_or_default();
+ 
+         // Some sources reach outside the flushed groups — a diagnostic
+         // straddling the viewport edge, or any range inside a folded region —
+@@ -2618,6 +2722,14 @@ impl<M: InputModeKind> Element for TextElement<M> {
+             }
+         }
+ 
++        self.paint_source_diagnostic_points(
++            &prepaint.last_layout,
++            origin + point(scroll_offset, px(0.)),
++            input_bounds,
++            window,
++            cx,
++        );
++
+         // Paint blinking cursors (shared blink state for all carets)
+         if focused && show_cursor {
+             for cursor_info in prepaint.cursor_infos_with_scroll() {
+--- a/src/input/base/state.rs
++++ b/src/input/base/state.rs
+@@ -29,6 +29,7 @@ use super::{
+     kind::InputModeKind,
+     mask_pattern::normalize_number_input,
+     mode::LayoutMode,
++    source_diagnostics::SourceDiagnostics,
+     source_highlights::{self, SourceHighlights},
+     undo_manager::{EditIntent, UndoManager},
+ };
+@@ -404,6 +405,7 @@ pub struct InputBaseState<M: InputModeKind> {
+     // GPUIO bridge: native edit identity is independent of observed text equality.
+     bridge_revision: i64,
+     bridge_highlights: Option<Box<SourceHighlights>>,
++    bridge_diagnostics: Option<Box<SourceDiagnostics>>,
+     bridge_max_bytes: Option<usize>,
+     bridge_single_selection: bool,
+     bridge_report_unmark: bool,
+@@ -787,6 +789,7 @@ impl<M: InputModeKind> InputBaseState<M> {
+             text: "".into(),
+             bridge_revision: 0,
+             bridge_highlights: None,
++            bridge_diagnostics: None,
+             bridge_max_bytes: None,
+             bridge_single_selection: false,
+             bridge_report_unmark: false,
+@@ -1330,6 +1333,7 @@ impl<M: InputModeKind> InputBaseState<M> {
+     fn set_bridge_revision(&mut self, revision: i64) {
+         self.bridge_revision = revision;
+         self.bridge_highlights = None;
++        self.bridge_diagnostics = None;
+     }
+ 
+     fn advance_bridge_revision(&mut self) {
+@@ -1340,6 +1344,31 @@ impl<M: InputModeKind> InputBaseState<M> {
+         );
+     }
+ 
++    pub(super) fn source_diagnostics(&self) -> Option<&SourceDiagnostics> {
++        self.bridge_diagnostics.as_deref().filter(|diagnostics| {
++            diagnostics.revision == self.bridge_revision
++                && self.ime_marked_range.is_none()
++                && !self.masked
++        })
++    }
++
++    /// Match a public diagnostic detail against its exact retained batch member.
++    #[doc(hidden)]
++    pub fn source_diagnostic_matches(
++        &self,
++        request: i64,
++        index: usize,
++        range: &Range<usize>,
++    ) -> bool {
++        self.bridge_diagnostics.as_ref().is_some_and(|diagnostics| {
++            diagnostics.revision == self.bridge_revision
++                && diagnostics.request == request
++                && diagnostics
++                    .entry(index)
++                    .is_some_and(|entry| &entry.range == range)
++        })
++    }
++
+     pub(super) fn source_highlights(&self) -> Option<&SourceHighlights> {
+         self.bridge_highlights.as_deref().filter(|highlights| {
+             highlights.revision == self.bridge_revision
+@@ -10114,6 +10143,32 @@ impl InputBaseState<crate::input::EditorMode> {
+         }
+     }
+ 
++    /// Set a native diagnostic layer already validated against the current source.
++    #[doc(hidden)]
++    pub fn set_source_diagnostics(
++        &mut self,
++        request: i64,
++        entries: Vec<super::SourceDiagnosticSpan>,
++        cx: &mut Context<Self>,
++    ) {
++        debug_assert!(
++            entries
++                .iter()
++                .all(|entry| self.bridge_valid_source_range(&entry.range))
++        );
++        if entries.is_empty() && self.bridge_diagnostics.is_none() {
++            return;
++        }
++        self.bridge_diagnostics = (!entries.is_empty()).then(|| {
++            Box::new(SourceDiagnostics::new(
++                self.bridge_revision,
++                request,
++                entries,
++            ))
++        });
++        cx.notify();
++    }
++
+     /// Create a source-code editor state.
+     ///
+     /// Default options: line numbers on, tab size 2 with soft tabs, indent
+--- a/src/input/editor/highlighting.rs
++++ b/src/input/editor/highlighting.rs
+@@ -86,6 +86,39 @@ pub struct DiagnosticColors {
+     pub hint: Hsla,
+ }
+ 
++impl DiagnosticColors {
++    pub(crate) fn for_source(self, background: Hsla, tokens: &SemanticThemeTokens) -> Self {
++        let (error, warning, info, hint) = if background.l < 0.5 {
++            (
++                gpui::rgb(0xff959c).into(),
++                gpui::rgb(0xf0b54d).into(),
++                gpui::rgb(0x75baff).into(),
++                gpui::rgb(0xb0b6c3).into(),
++            )
++        } else {
++            (
++                tokens.colors.destructive,
++                gpui::rgb(0x8b5400).into(),
++                gpui::rgb(0x1766ad).into(),
++                tokens.colors.muted_foreground,
++            )
++        };
++        let or = |projected: Hsla, fallback| {
++            if projected.a == 0. {
++                fallback
++            } else {
++                projected
++            }
++        };
++        Self {
++            error: or(self.error, error),
++            warning: or(self.warning, warning),
++            info: or(self.info, info),
++            hint: or(self.hint, hint),
++        }
++    }
++}
++
+ /// Application-owned colors and highlight resolver consumed by editor painting.
+ #[derive(Clone)]
+ pub struct InputEditorStyle {
+--- /dev/null
++++ b/src/input/editor/source_diagnostics.rs
+@@ -0,0 +1,123 @@
++//! Revision-scoped decoration for original-byte diagnostics supplied by the bridge.
++use std::{collections::BTreeMap, ops::Range};
++
++use super::DiagnosticSeverity;
++
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub struct SourceDiagnosticSpan {
++    pub range: Range<usize>,
++    pub severity: DiagnosticSeverity,
++}
++
++pub(super) struct SourceDiagnostics {
++    pub(super) revision: i64,
++    pub(super) request: i64,
++    entries: Vec<SourceDiagnosticSpan>,
++    pub(super) runs: Vec<SourceDiagnosticSpan>,
++    pub(super) points: Vec<SourceDiagnosticSpan>,
++}
++
++impl SourceDiagnostics {
++    pub(super) fn new(revision: i64, request: i64, entries: Vec<SourceDiagnosticSpan>) -> Self {
++        let mut points = BTreeMap::<usize, DiagnosticSeverity>::new();
++        let mut events = Vec::with_capacity(2 * entries.len());
++        for (index, entry) in entries.iter().enumerate() {
++            let start = entry.range.start;
++            let end = entry.range.end;
++            if start == end {
++                let point = points.entry(start).or_insert(entry.severity);
++                if priority(entry.severity) > priority(*point) {
++                    *point = entry.severity;
++                }
++            } else {
++                events.push((start, true, index));
++                events.push((end, false, index));
++            }
++        }
++        events.sort_unstable();
++        let mut active = BTreeMap::new();
++        let mut runs: Vec<SourceDiagnosticSpan> = Vec::new();
++        let mut previous = 0;
++        for (offset, begins, index) in events {
++            if previous < offset {
++                if let Some((_, &severity)) = active.last_key_value() {
++                    match runs.last_mut() {
++                        Some(last) if last.range.end == previous && last.severity == severity => {
++                            last.range.end = offset;
++                        }
++                        _ => runs.push(SourceDiagnosticSpan {
++                            range: previous..offset,
++                            severity,
++                        }),
++                    }
++                }
++            }
++            let severity = entries[index].severity;
++            let key = (priority(severity), std::cmp::Reverse(index));
++            if begins {
++                active.insert(key, severity);
++            } else {
++                active.remove(&key);
++            }
++            previous = offset;
++        }
++        Self {
++            revision,
++            request,
++            entries,
++            runs,
++            points: points
++                .into_iter()
++                .map(|(point, severity)| SourceDiagnosticSpan {
++                    range: point..point,
++                    severity,
++                })
++                .collect(),
++        }
++    }
++
++    pub(super) fn entry(&self, index: usize) -> Option<&SourceDiagnosticSpan> {
++        self.entries.get(index)
++    }
++}
++
++fn priority(severity: DiagnosticSeverity) -> u8 {
++    match severity {
++        DiagnosticSeverity::Hint => 0,
++        DiagnosticSeverity::Info => 1,
++        DiagnosticSeverity::Warning => 2,
++        DiagnosticSeverity::Error => 3,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use DiagnosticSeverity::{Error, Hint, Info, Warning};
++
++    #[test]
++    fn overlay_uses_highest_severity_and_retains_exact_entries() {
++        fn span(range: Range<usize>, severity: DiagnosticSeverity) -> SourceDiagnosticSpan {
++            SourceDiagnosticSpan { range, severity }
++        }
++        let entries = vec![
++            span(20..30, Info),
++            span(2..10, Warning),
++            span(8..20, Error),
++            span(10..12, Hint),
++            span(12..12, Warning),
++            span(12..12, Error),
++            span(30..30, Info),
++            span(30..32, Info),
++        ];
++        let batch = SourceDiagnostics::new(7, 1, entries.clone());
++        assert_eq!(
++            batch.runs,
++            vec![span(2..8, Warning), span(8..20, Error), span(20..32, Info)]
++        );
++        assert_eq!(batch.points, vec![span(12..12, Error), span(30..30, Info)]);
++        for (index, entry) in entries.iter().enumerate() {
++            assert_eq!(batch.entry(index), Some(entry));
++        }
++    }
++}
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -62,6 +62,8 @@ mod rope_ext;
+ mod search;
+ #[path = "base/selection.rs"]
+ mod selection;
++#[path = "editor/source_diagnostics.rs"]
++mod source_diagnostics;
+ #[path = "editor/source_highlights.rs"]
+ mod source_highlights;
+ #[path = "base/state.rs"]
+@@ -114,6 +116,7 @@ pub use native::{NativeMenu, NativeMenuItem};
+ pub use rope_ext::{InputEdit, Point, RopeExt, RopeLines};
+ pub use ropey::Rope;
+ pub use search::{SearchMatcher, SearchSession};
++pub use source_diagnostics::SourceDiagnosticSpan;
+ pub use source_highlights::{
+     MAX_SOURCE_HIGHLIGHT_SPANS, SourceHighlightError, SourceHighlightLayer, SourceHighlightSpan,
+ };
+diff --git a/src/input/base/state.rs b/src/input/base/state.rs
+index 568635ec..a9630f13 100644
+--- a/src/input/base/state.rs
++++ b/src/input/base/state.rs
+@@ -4059,6 +4059,27 @@ impl<M: InputModeKind> InputBaseState<M> {
+             && is_source_boundary(&self.text, range.end)
+     }
+ 
++    /// Maps a pointer on the completed source paint to an original byte offset.
++    /// A pointer in the gutter, clipped area or beyond the painted glyphs is outside.
++    pub fn bridge_pointer_byte(&self, position: Point<Pixels>, window: &Window) -> Option<usize> {
++        let layout = self.last_layout.as_ref()?;
++        let bounds = self.last_bounds.as_ref()?;
++        if self.bridge_composition().is_some()
++            || !layout.anchor_clip?.contains(&position)
++            || position.x < bounds.left() + layout.line_number_width
++        {
++            return None;
++        }
++        let (offset, _) = self.index_for_mouse_position(position);
++        let caret = self.bridge_anchor_bounds(&(offset..offset), window).ok()?;
++        let slop = layout.line_height;
++        (position.y >= caret.top()
++            && position.y <= caret.bottom()
++            && (position.x - caret.left()).abs() <= slop
++            && self.bridge_valid_source_range(&(offset..offset)))
++        .then_some(offset)
++    }
++
+     /// Bounds for a source range wholly visible in the current editor paint.
+     pub fn bridge_anchor_bounds(
+         &self,

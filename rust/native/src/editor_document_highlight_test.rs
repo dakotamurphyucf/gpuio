@@ -1,4 +1,4 @@
-//! Retained source foregrounds on the hidden macOS Metal scene.
+//! Retained source foregrounds and gutter appearance on the hidden macOS Metal scene.
 use super::*;
 use document::{Edit, Error, HighlightLayer, HighlightSpan, Request, Response, Snapshot};
 use gpui::{HighlightStyle, SharedString, rgb};
@@ -496,6 +496,168 @@ fn exercise(
     selection
 }
 
+fn exercise_gutter(cx: &mut App, transport: Arc<Transport>) {
+    use gpui::Hsla;
+    use std::path::PathBuf;
+
+    let (window, placement, initial) = open_revision_fixture(cx, transport, 0);
+    let source = "let first = 1\nlet second = 2\nlet third = 3";
+    let selection = EditorSelection {
+        anchor: 24,
+        head: 20,
+    };
+    let edited = apply_source(
+        cx,
+        window,
+        placement,
+        Request::Edit(
+            target(&initial),
+            vec![Edit {
+                start: 0,
+                end: initial.text.len() as i64,
+                replacement: source.into(),
+            }],
+            selection,
+        ),
+    );
+    let set_appearance = |cx: &mut App, colors: Option<(u32, u32)>| {
+        window
+            .update(cx, |view, window, cx| {
+                let mut styles = vec![
+                    Style::Width(Length::Px(420.)),
+                    Style::Height(Length::Px(135.)),
+                ];
+                if let Some((background, foreground)) = colors {
+                    styles.push(Style::Background(Color::Rgba(i64::from(background))));
+                    styles.push(Style::Foreground(Color::Rgba(i64::from(foreground))));
+                }
+                let base = view
+                    .session
+                    .borrow()
+                    .tree(placement.window)
+                    .unwrap()
+                    .revision();
+                let result = apply(
+                    &view.session,
+                    placement.window,
+                    base,
+                    vec![Op::SetStyle(placement.node, styles)],
+                )
+                .unwrap();
+                view.update_editors(&result.dirty, window, cx);
+                window.refresh();
+            })
+            .unwrap();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+    };
+    let gutter = |cx: &mut App, name: &str, background: Hsla, active, inactive| {
+        window
+            .update(cx, |_, window, _| {
+                let scale = window.scale_factor();
+                let bounds = window
+                    .painted_quads()
+                    .into_iter()
+                    .find(|quad| {
+                        let width = quad.bounds.size.width.as_f32() / scale;
+                        (10. ..60.).contains(&width)
+                            && quad.bounds.size.height.as_f32() / scale >= 100.
+                            && quad.background.as_solid() == Some(background)
+                    })
+                    .unwrap_or_else(|| panic!("{name}: opaque native gutter of {background:?}"))
+                    .bounds;
+                let inks: Vec<_> = window
+                    .painted_monochrome_sprites()
+                    .into_iter()
+                    .filter(|glyph| {
+                        glyph.bounds.left() >= bounds.left()
+                            && glyph.bounds.right() <= bounds.right()
+                            && glyph.bounds.top() >= bounds.top()
+                            && glyph.bounds.bottom() <= bounds.bottom()
+                    })
+                    .map(|glyph| glyph.color)
+                    .collect();
+                assert!(inks.contains(&active), "{name}: active line ink {inks:?}");
+                assert!(
+                    inks.contains(&inactive),
+                    "{name}: inactive line ink {inks:?}"
+                );
+                if let Some(directory) = std::env::var_os("GPUIO_RETAINED_GUTTER_CAPTURE_DIR") {
+                    window
+                        .render_to_image()
+                        .expect("Metal gutter readback")
+                        .save(PathBuf::from(directory).join(format!("retained-gutter-{name}.png")))
+                        .unwrap();
+                }
+                bounds
+            })
+            .unwrap()
+    };
+    let geometry = |cx: &mut App| {
+        window
+            .update(cx, |view, window, cx| {
+                range_bounds(
+                    view,
+                    placement.node,
+                    edited.guard.revision,
+                    20,
+                    24,
+                    window,
+                    cx,
+                )
+                .expect("painted source selection")
+            })
+            .unwrap()
+    };
+    let dark = (0x171b24ff, 0xe7ebf3ff);
+    let light = (0xf4f5f9ff, 0x172033ff);
+    let projected = |cx: &mut App, name, pair: (u32, u32)| {
+        let background = gpui::rgba(pair.0).into();
+        let foreground: Hsla = gpui::rgba(pair.1).into();
+        gutter(cx, name, background, foreground, foreground.opacity(0.75))
+    };
+    set_appearance(cx, Some(dark));
+    let dark_gutter = projected(cx, "dark", dark);
+    let before = geometry(cx);
+
+    set_appearance(cx, Some(light));
+    assert_eq!(projected(cx, "light", light), dark_gutter);
+    assert_eq!(geometry(cx), before);
+
+    set_appearance(cx, None);
+    let colors = gpui_base::Theme::global(cx).tokens.colors;
+    assert_eq!(
+        gutter(
+            cx,
+            "default",
+            colors.surface,
+            colors.foreground,
+            colors.muted_foreground
+        ),
+        dark_gutter
+    );
+    assert_eq!(geometry(cx), before);
+    assert!(read(cx, window, placement, &initial.guard.document) == edited);
+
+    window
+        .update(cx, |view, window, cx| {
+            view.editors.get_mut(&placement.node).unwrap().command(
+                &EditorCommand::Undo,
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    assert_eq!(
+        read(cx, window, placement, &initial.guard.document).text,
+        initial.text
+    );
+    window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    println!("GPUIO_RETAINED_SOURCE_GUTTER_OK");
+}
+
 pub(super) fn run(cx: &mut gpui::AsyncApp, transport: Arc<Transport>) {
     use objc2::{msg_send, runtime::AnyObject};
     use objc2_foundation::{NSRange, NSRect, NSString};
@@ -530,6 +692,7 @@ pub(super) fn run(cx: &mut gpui::AsyncApp, transport: Arc<Transport>) {
         }
     }
 
+    cx.update(|cx| exercise_gutter(cx, transport.clone()));
     let (window, placement, initial) = cx.update(|cx| open_revision_fixture(cx, transport, 0));
     let view = super::super::editor_test::native_view(cx, window) as *mut AnyObject;
     let native_window: *mut AnyObject = unsafe { msg_send![view, window] };

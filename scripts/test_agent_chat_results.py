@@ -78,62 +78,8 @@ class Results(Review):
                            f'window=({position.x},{position.y},{size.x},{size.y})')
 
     def bounds(self, label, role=None):
-        if role == 'AXColumnHeader':
-            # macOS maps headers and data cells to AXCell; both share the
-            # column label. Only the header lacks the data cell's AXValue.
-            def header(node):
-                if time.monotonic() >= deadline:
-                    return None
-                if (self.text(node, 'AXRole') == 'AXCell'
-                        and label in [self.text(node, 'AXTitle'), self.text(node, 'AXDescription')]
-                        and self.text(node, 'AXValue') is None):
-                    return self.retain(node)
-                children = self.children(node)
-                try:
-                    for child in children:
-                        found = header(child)
-                        if found:
-                            return found
-                finally:
-                    for child in children:
-                        self.release(child)
-                return None
-            # Returning to the retained page can publish a header before its
-            # geometry. Reacquire and release the current tree on every sample;
-            # never send pointer input using an old or unmeasured AX object.
-            deadline = time.monotonic() + 5
-            reason = 'Missing visible column header'
-            previous, stable_since = None, None
-            while time.monotonic() < deadline:
-                node = None
-                geometry = None
-                root = self.find(TITLE, 'Run results', 'AXTable', search_files=True,
-                                 deadline=deadline)
-                if root:
-                    try:
-                        node = header(root)
-                    finally:
-                        self.release(root)
-                if node:
-                    try:
-                        geometry, reason = self.read_geometry(node)
-                    finally:
-                        self.release(node)
-                else:
-                    reason = 'Missing visible column header'
-                now = time.monotonic()
-                if geometry is not None:
-                    position, size = geometry
-                    sample = (position.x, position.y, size.x, size.y)
-                    if sample != previous:
-                        previous, stable_since = sample, now
-                    elif now - stable_since >= .1 and now < deadline:
-                        return geometry
-                    reason = 'Geometry is still settling'
-                else:
-                    previous, stable_since = None, None
-                time.sleep(.03)
-            raise RuntimeError(f'Column geometry did not become ready: {label} ({reason})')
+        if role in ('AXTable', 'AXColumnHeader'):
+            return self.measured_table_bounds(label, role)
         node = self.wait_find(TITLE, label, role, search_files=True)
         try:
             geometry, reason = self.read_geometry(node)
@@ -142,6 +88,70 @@ class Results(Review):
             return geometry
         finally:
             self.release(node)
+
+    def measured_table_bounds(self, label, role):
+        # Diagram → Back can expose both the retained table and its headers
+        # before their painted geometry. Reacquire the current tree each time.
+        deadline = time.monotonic() + 5
+
+        def header(node):
+            # macOS uses AXCell for headers and data cells. The header lacks
+            # the data cell's AXValue even when they share a column label.
+            if time.monotonic() >= deadline:
+                return None
+            if (self.text(node, 'AXRole') == 'AXCell'
+                    and label in [self.text(node, 'AXTitle'), self.text(node, 'AXDescription')]
+                    and self.text(node, 'AXValue') is None):
+                return self.retain(node)
+            children = self.children(node)
+            try:
+                for child in children:
+                    found = header(child)
+                    if found:
+                        return found
+            finally:
+                for child in children:
+                    self.release(child)
+            return None
+
+        def locate():
+            if role == 'AXTable':
+                return self.find(TITLE, label, role, search_files=True, deadline=deadline)
+            table = self.find(TITLE, 'Run results', 'AXTable', search_files=True,
+                              deadline=deadline)
+            if not table:
+                return None
+            try:
+                return header(table)
+            finally:
+                self.release(table)
+
+        missing = 'Missing visible table' if role == 'AXTable' else 'Missing visible column header'
+        reason = missing
+        previous, stable_since = None, None
+        while time.monotonic() < deadline:
+            node = locate()
+            geometry = None
+            if node:
+                try:
+                    geometry, reason = self.read_geometry(node)
+                finally:
+                    self.release(node)
+            else:
+                reason = missing
+            now = time.monotonic()
+            if geometry is not None:
+                position, size = geometry
+                sample = (position.x, position.y, size.x, size.y)
+                if sample != previous:
+                    previous, stable_since = sample, now
+                elif now - stable_since >= .1 and now < deadline:
+                    return geometry
+                reason = 'Geometry is still settling'
+            else:
+                previous, stable_since = None, None
+            time.sleep(.03)
+        raise RuntimeError(f'Results geometry did not become ready: {label} ({reason})')
 
     def read_geometry(self, node):
         position, size = Point(), Point()
@@ -379,6 +389,7 @@ class Results(Review):
         self.press(TITLE, 'Back')
         self.wait_text(TITLE, 'Selected result 000048 · number')
         self.press(TITLE, 'Close workspace inspector')
+        self.absent('Close workspace inspector')
         self.press(TITLE, 'Explore workspace')
         self.wait_text(TITLE, 'Selected result 000048 · number')
         self.press(TITLE, 'Score ≥ 80')

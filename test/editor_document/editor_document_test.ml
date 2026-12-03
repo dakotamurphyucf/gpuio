@@ -229,3 +229,248 @@ let%expect_test "highlight spans are opaque, bounded and disjoint" =
   assert (Result.is_error (Highlight.Spans.create (batch (limit + 1))));
   [%expect {| |}]
 ;;
+
+let%expect_test "assistance reply shape and exact engine payload" =
+  let module Assistance = Gpuio.Editor_assistance in
+  let module Value = Wire.Assistance in
+  let module Bridge = Gpuio_protocol.Wire in
+  let range = Assistance.Range.create ~byte_start:3 ~byte_end:5 |> ok in
+  assert (Result.is_error (Assistance.Range.create ~byte_start:3 ~byte_end:2));
+  assert (Result.is_error (Assistance.Range.create ~byte_start:(-1) ~byte_end:0));
+  assert (Result.is_error (Assistance.Caller_generation.of_int64 (-1L)));
+  let max = Assistance.Reply.max_text_bytes in
+  let ranges = List.init Assistance.Reply.max_ranges ~f:(fun _ -> range) in
+  assert (Result.is_ok (Assistance.Reply.create ~text:(String.make max 'x') ~ranges));
+  assert (
+    Result.is_error (Assistance.Reply.create ~text:(String.make (max + 1) 'x') ~ranges));
+  assert (Result.is_error (Assistance.Reply.create ~text:"a\000b" ~ranges:[]));
+  assert (Result.is_error (Assistance.Reply.create ~text:"\255" ~ranges:[]));
+  assert (Result.is_error (Assistance.Reply.create ~text:"a" ~ranges:(range :: ranges)));
+  let reply = Assistance.Reply.create ~text:"λ" ~ranges:[ range ] |> ok in
+  let command =
+    Bridge.Message.Editor_document
+      (3L, Assistance (document, Resolve (2L, 9L, Assistance.Expert.reply_to_wire reply)))
+  in
+  assert (
+    String.equal
+      (Bridge.Message.encode command |> ok)
+      "\x18\x03\x0b\x03doc\x02\x05\x02\x09\x02\xce\xbb\x01\x03\x05");
+  assert (
+    Result.is_error
+      (Bridge.Message.encode
+         (Editor_document (3L, Assistance (document, Cancel (0L, 9L))))));
+  let encoded_native =
+    "\x01\x52\x03\x0b\x01\x09\x02\x01\x06\x07\x03\x01\x00\x01\x01\x02"
+  in
+  (match Bridge.Event.decode encoded_native |> ok with
+   | [ Editor_document_response (3L, Assistance (Observed observation)) ] ->
+     assert (Int64.equal observation.request_id 9L);
+     assert (Int64.equal observation.view_generation 2L);
+     assert (Option.equal Int64.equal observation.caller_generation (Some 6L));
+     assert (Value.Trigger.equal observation.trigger Selection_changed);
+     let context = Assistance.Expert.context_of_wire observation.context |> ok in
+     assert (Int.equal (Assistance.Context.caret_byte context) 1);
+     assert (Assistance.Context.focused context && Assistance.Context.available context)
+   | _ -> assert false);
+  let malformed =
+    String.mapi encoded_native ~f:(fun i char -> if i = 6 then '\000' else char)
+  in
+  assert (Result.is_error (Bridge.Event.decode malformed));
+  [%expect {| |}]
+;;
+
+let%expect_test "visible and unavailable anchor frames match the native bridge" =
+  let module Anchor = Wire.Anchor in
+  let module Value = Gpuio.Editor_anchor in
+  let module Bridge = Gpuio_protocol.Wire in
+  let caret : Anchor.Query.t = { scope = Assistance (2L, 7L); target = Caret } in
+  let range : Anchor.Query.t = { caret with target = Range { start = 3L; end_ = 5L } } in
+  let command action = Bridge.Message.Editor_document (3L, Anchor (document, action)) in
+  assert (
+    String.equal
+      (Bridge.Message.encode (command (Read caret)) |> ok)
+      "\x18\x03\x0c\x03doc\x02\x00\x01\x02\x07\x00");
+  assert (
+    String.equal
+      (Bridge.Message.encode (command (Await_change (range, Unavailable Clipped))) |> ok)
+      "\x18\x03\x0c\x03doc\x02\x01\x01\x02\x07\x01\x03\x05\x01\x05");
+  let encoded_native =
+    "\x01\x52\x03\x0c\x00\x00\x03\x03\x07\x00\x00\x00\x00\x00\x00\x28\x40\x00\x00\x00\x00\x00\x00\x42\x40\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x30\x40"
+  in
+  (match Bridge.Event.decode encoded_native |> ok with
+   | [ Editor_document_response (3L, Anchor (Observed observation)) ] ->
+     assert (Result.is_error (Value.Expert.of_wire ~query:range observation));
+     (match Value.Expert.of_wire ~query:caret observation |> ok with
+      | Visible { range; geometry } ->
+        assert (Int.equal (Gpuio.Editor_assistance.Range.byte_start range) 3);
+        assert (Float.equal (Gpuio.Editor_geometry.width geometry) 0.);
+        assert (Float.equal (Gpuio.Editor_geometry.x geometry) 12.);
+        assert (Float.equal (Gpuio.Editor_geometry.y geometry) 36.);
+        assert (Float.equal (Gpuio.Editor_geometry.height geometry) 16.)
+      | Unavailable _ -> assert false)
+   | _ -> assert false);
+  let malformed =
+    String.mapi encoded_native ~f:(fun i char -> if i = 32 then '\x40' else char)
+  in
+  assert (Result.is_error (Bridge.Event.decode malformed));
+  [%expect {| |}]
+;;
+
+let%expect_test "bounded diagnostic batch and exact detail match the native bridge" =
+  let module Value = Gpuio.Editor_diagnostic in
+  let module Bridge = Gpuio_protocol.Wire in
+  let range = Gpuio.Editor_assistance.Range.create ~byte_start:3 ~byte_end:3 |> ok in
+  let entry message = Value.Entry.create ~severity:Error ~range ~message in
+  let point = entry "λ" |> ok in
+  let dense = entry (String.make Value.Entry.max_message_bytes 'x') |> ok in
+  List.iter
+    [ ""; "bad\000message"; "\255"; String.make 1_025 'x' ]
+    ~f:(fun message -> assert (Result.is_error (entry message)));
+  let all = List.init Value.Batch.max_entries ~f:(fun _ -> point) in
+  assert (Result.is_ok (Value.Batch.create all));
+  assert (Result.is_error (Value.Batch.create (point :: all)));
+  assert (Result.is_error (Value.Batch.create (List.init 33 ~f:(fun _ -> dense))));
+  let published = Value.Batch.create [ point ] |> ok |> Value.Expert.batch_to_wire in
+  let message =
+    Bridge.Message.Editor_document
+      (3L, Assistance (document, Publish_diagnostics (2L, 9L, published)))
+  in
+  assert (
+    String.equal
+      (Bridge.Message.encode message |> ok)
+      "\x18\x03\x0b\x03doc\x02\x06\x02\x09\x01\x03\x03\x03\x02\xce\xbb");
+  let query : Wire.Anchor.Query.t =
+    { scope = Assistance (2L, 7L)
+    ; target = Diagnostic (9L, 0, { start = 3L; end_ = 3L })
+    }
+  in
+  let message = Bridge.Message.Editor_document (3L, Anchor (document, Read query)) in
+  assert (
+    String.equal
+      (Bridge.Message.encode message |> ok)
+      "\x18\x03\x0c\x03doc\x02\x00\x01\x02\x07\x02\x09\x00\x03\x03");
+  [%expect {| |}]
+;;
+
+let%expect_test "bounded completion and its exact dismissal match the native bridge" =
+  let module Value = Gpuio.Editor_completion in
+  let module Bridge = Gpuio_protocol.Wire in
+  let candidate ?(label = "λ") replacement =
+    let edit =
+      Gpuio.Editor_document.Edit.create
+        ~byte_start:3
+        ~byte_end:4
+        ~replacement:(Gpuio.Editor_document.Contents.of_string replacement |> ok)
+      |> ok
+    in
+    let selection = Gpuio.Text_input.Selection.create ~anchor:5 ~head:3 |> ok in
+    Value.Candidate.create ~label ~edit ~selection
+  in
+  let one = candidate "é" |> ok in
+  let all = List.init Value.Batch.max_candidates ~f:(fun _ -> one) in
+  assert (Result.is_ok (Value.Batch.create all));
+  assert (Result.is_error (Value.Batch.create []));
+  assert (Result.is_error (Value.Batch.create (one :: all)));
+  let dense = candidate (String.make Value.Candidate.max_replacement_bytes 'x') |> ok in
+  assert (Result.is_ok (Value.Batch.create [ dense; dense; dense ]));
+  assert (Result.is_error (Value.Batch.create [ dense; dense; dense; dense ]));
+  assert (
+    Result.is_error
+      (candidate (String.make (Value.Candidate.max_replacement_bytes + 1) 'x')));
+  List.iter
+    [ ""
+    ; "a\nb"
+    ; "a\000b"
+    ; "\255"
+    ; String.make (Value.Candidate.max_label_bytes + 1) 'x'
+    ]
+    ~f:(fun label -> assert (Result.is_error (candidate ~label "abc")));
+  let candidates = Value.Batch.create [ one ] |> ok |> Value.Expert.to_wire in
+  let send request =
+    Bridge.Message.encode (Editor_document (3L, Assistance (document, request))) |> ok
+  in
+  assert (
+    String.equal
+      (send (Present_completion (2L, 9L, candidates)))
+      "\x18\x03\x0b\x03doc\x02\x07\x02\x09\x01\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03");
+  assert (
+    String.equal
+      (send (Dismiss_completion (2L, 9L)))
+      "\x18\x03\x0b\x03doc\x02\x08\x02\x09");
+  [%expect {| |}]
+;;
+
+let%expect_test
+    "passive information is bounded and active parameters name valid label spans"
+  =
+  let module Info = Gpuio.Editor_information in
+  let module Bridge = Gpuio_protocol.Wire in
+  let parameter ~start ~stop =
+    Info.Parameter.create ~byte_start:start ~byte_end:stop |> ok
+  in
+  let signature ?documentation parameters =
+    Info.Signature.create ~label:"x(é)" ~parameters ?documentation ()
+  in
+  let whole = parameter ~start:2 ~stop:4 in
+  let first = signature [ whole ] |> ok in
+  assert (Result.is_error (signature [ parameter ~start:2 ~stop:3 ]));
+  assert (Result.is_error (signature [ whole; whole ]));
+  let offer ?active_parameter signature_index signatures =
+    Info.Signatures.create
+      ~signatures
+      ~active_signature:signature_index
+      ?active_parameter
+      ()
+  in
+  assert (Result.is_ok (offer ~active_parameter:0 0 [ first ]));
+  assert (Result.is_error (offer ~active_parameter:1 0 [ first ]));
+  assert (Result.is_error (offer (-1) [ first ]));
+  assert (Result.is_error (offer 0 []));
+  assert (Result.is_error (offer 0 (List.init 9 ~f:(fun _ -> first))));
+  let documentation = String.make Info.Signature.max_documentation_bytes 'd' in
+  let dense = signature ~documentation [ whole ] |> ok in
+  assert (Result.is_error (offer 0 (List.init 8 ~f:(fun _ -> dense))));
+  assert (Result.is_error (Info.Hover.create ~text:"in\000valid"));
+  assert (
+    Result.is_error
+      (Info.Hover.create ~text:(String.make (Info.Hover.max_text_bytes + 1) 'h')));
+  let range : Wire.Assistance.Range.t = { start = 3L; end_ = 4L } in
+  let info = Info.Hover.create ~text:"λ" |> ok in
+  let send request =
+    Bridge.Message.encode (Editor_document (3L, Assistance (document, request))) |> ok
+  in
+  assert (
+    String.equal
+      (send (Present_information (2L, 9L, Some range, Info.Expert.to_wire (Hover info))))
+      "\x18\x03\x0b\x03doc\x02\x09\x02\x09\x01\x03\x04\x00\x02\xce\xbb");
+  assert (String.equal (send Trigger_at_pointer) "\x18\x03\x0b\x03doc\x02\x0b");
+  [%expect {| |}]
+;;
+
+let%expect_test
+    "source navigation has opaque typed identities and bounded ordered choices"
+  =
+  let module Navigation = Gpuio.Editor_navigation in
+  let first = Navigation.Source_id.of_string "backend-symbol-λ" |> ok in
+  let second = Navigation.Source_id.of_string "backend-symbol-other" |> ok in
+  let same = Navigation.Source_id.of_string "backend-symbol-λ" |> ok in
+  assert (Navigation.Source_id.equal first same);
+  assert (not (Navigation.Source_id.equal first second));
+  assert (Result.is_error (Navigation.Source_id.of_string ""));
+  assert (Result.is_error (Navigation.Source_id.of_string "bad\000identity"));
+  let symbol = Gpuio.Editor_assistance.Range.create ~byte_start:2 ~byte_end:15 |> ok in
+  let make source = Navigation.Location.create ~source ~range:symbol in
+  let choices items = Navigation.Choices.create ~kind:Definition items in
+  let ordered = choices [ make second; make first ] |> ok |> Navigation.Choices.items in
+  let selected choice = Navigation.Choice.location choice |> Navigation.Location.source in
+  assert (
+    List.equal Navigation.Source_id.equal (List.map ordered ~f:selected) [ second; first ]);
+  assert (
+    List.for_all ordered ~f:(fun choice ->
+      Navigation.Kind.equal (Navigation.Choice.kind choice) Definition));
+  assert (List.is_empty (choices [] |> ok |> Navigation.Choices.items));
+  let maximum = Navigation.Choices.max_locations in
+  assert (Result.is_ok (choices (List.init maximum ~f:(fun _ -> make first))));
+  assert (Result.is_error (choices (List.init (maximum + 1) ~f:(fun _ -> make first))));
+  [%expect {| |}]
+;;

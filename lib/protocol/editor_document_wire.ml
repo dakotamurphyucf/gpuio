@@ -228,7 +228,459 @@ module Error = struct
     | Invalid_selection
     | Not_editable
     | View_hidden
+    | Stale_request
+    | Assistance_disabled
   [@@deriving bin_io, equal, sexp_of]
+end
+
+module Assistance = struct
+  let max_reply_bytes = 65_536
+  let max_reply_ranges = 128
+
+  module Trigger = struct
+    type t =
+      | Initial
+      | Source_changed
+      | Selection_changed
+      | Eligibility_changed
+      | Explicit
+      | At_pointer of int
+      | Pointer_left
+    [@@deriving bin_io, equal, sexp_of]
+  end
+
+  module Context = struct
+    type t =
+      { revision : int64
+      ; selection : Editor_wire.Selection.t
+      ; composition : Editor_wire.Selection.t option
+      ; focused : bool
+      ; available : bool
+      }
+    [@@deriving bin_io, equal]
+
+    let valid t =
+      Int64.(t.revision >= 0L)
+      && valid_selection t.selection
+      && Option.for_all t.composition ~f:(fun ({ anchor; head } as range) ->
+        valid_selection range && Int64.(anchor <= head))
+    ;;
+  end
+
+  module Observation = struct
+    type t =
+      { request_id : int64
+      ; view_generation : int64
+      ; caller_generation : int64 option
+      ; context : Context.t
+      ; trigger : Trigger.t
+      }
+    [@@deriving bin_io, equal]
+
+    let valid_caller = Option.for_all ~f:(fun generation -> Int64.(generation >= 0L))
+
+    let valid t =
+      Int64.(t.request_id > 0L && t.view_generation > 0L)
+      && valid_caller t.caller_generation
+      && Context.valid t.context
+      &&
+      match t.trigger with
+      | At_pointer offset -> valid_offset (Int64.of_int offset)
+      | Initial
+      | Source_changed
+      | Selection_changed
+      | Eligibility_changed
+      | Explicit
+      | Pointer_left -> true
+    ;;
+  end
+
+  module Range = struct
+    type t =
+      { start : int64
+      ; end_ : int64
+      }
+    [@@deriving bin_io, equal, sexp_of]
+
+    let valid t = valid_offset t.start && valid_offset t.end_ && Int64.(t.start <= t.end_)
+  end
+
+  module Reply = struct
+    type t =
+      { text : string
+      ; ranges : Range.t list
+      }
+    [@@deriving bin_io, equal]
+
+    let valid_text text =
+      String.length text <= max_reply_bytes
+      && Stdlib.String.is_valid_utf_8 text
+      && not (String.contains text '\000')
+    ;;
+
+    let valid t =
+      let rec valid_ranges count = function
+        | [] -> true
+        | range :: rest ->
+          count < max_reply_ranges && Range.valid range && valid_ranges (count + 1) rest
+      in
+      valid_text t.text && valid_ranges 0 t.ranges
+    ;;
+  end
+
+  module Diagnostic = struct
+    module Severity = struct
+      type t =
+        | Hint
+        | Info
+        | Warning
+        | Error
+      [@@deriving bin_io, equal, sexp_of]
+    end
+
+    type t =
+      { severity : Severity.t
+      ; range : Range.t
+      ; message : string
+      }
+    [@@deriving bin_io, equal]
+
+    let max_entries = 256
+    let max_message_bytes = 1_024
+    let max_batch_bytes = 32_768
+
+    let valid_entry t =
+      let bytes = String.length t.message in
+      Range.valid t.range
+      && bytes > 0
+      && bytes <= max_message_bytes
+      && (not (String.contains t.message '\000'))
+      && Stdlib.String.is_valid_utf_8 t.message
+    ;;
+
+    let valid_batch entries =
+      List.length entries <= max_entries
+      && List.for_all entries ~f:valid_entry
+      && List.sum (module Int) entries ~f:(fun entry -> String.length entry.message)
+         <= max_batch_bytes
+    ;;
+  end
+
+  module Completion = struct
+    type t =
+      { label : string
+      ; edit : Edit.t
+      ; selection : Editor_wire.Selection.t
+      }
+    [@@deriving bin_io, equal]
+
+    let max_candidates = 32
+    let max_label_bytes = 256
+    let max_replacement_bytes = 16_384
+    let max_payload_bytes = 65_536
+
+    let valid t =
+      let length = String.length t.label in
+      length > 0
+      && length <= max_label_bytes
+      && Stdlib.String.is_valid_utf_8 t.label
+      && (not (String.exists t.label ~f:(fun c -> Char.to_int c < 32)))
+      && String.length t.edit.replacement <= max_replacement_bytes
+      && Edit.valid_batch [ t.edit ]
+      && valid_selection t.selection
+    ;;
+
+    let valid_batch candidates =
+      let rec loop count remaining = function
+        | [] -> count > 0
+        | candidate :: rest ->
+          let bytes =
+            String.length candidate.label + String.length candidate.edit.replacement
+          in
+          count < max_candidates
+          && bytes <= remaining
+          && valid candidate
+          && loop (count + 1) (remaining - bytes) rest
+      in
+      loop 0 max_payload_bytes candidates
+    ;;
+  end
+
+  module Information = struct
+    let max_hover_bytes = 4_096
+    let max_label_bytes = 1_024
+    let max_documentation_bytes = 4_096
+    let max_parameters = 16
+    let max_signatures = 8
+    let max_payload_bytes = 32_768
+
+    let valid_text ~max_bytes text =
+      let bytes = String.length text in
+      bytes > 0
+      && bytes <= max_bytes
+      && Stdlib.String.is_valid_utf_8 text
+      && not (String.contains text '\000')
+    ;;
+
+    let valid_hover = valid_text ~max_bytes:max_hover_bytes
+
+    module Parameter = struct
+      type t =
+        { start : int
+        ; end_ : int
+        }
+      [@@deriving bin_io, equal]
+
+      let valid t = t.start >= 0 && t.start < t.end_ && t.end_ <= max_label_bytes
+    end
+
+    module Signature = struct
+      type t =
+        { label : string
+        ; parameters : Parameter.t list
+        ; documentation : string option
+        }
+      [@@deriving bin_io, equal]
+
+      let bytes t =
+        String.length t.label
+        + Option.value_map t.documentation ~default:0 ~f:String.length
+      ;;
+
+      let valid t =
+        let length = String.length t.label in
+        let boundary offset =
+          offset = length
+          || (offset < length && Char.to_int t.label.[offset] land 0xc0 <> 0x80)
+        in
+        let rec parameters previous count = function
+          | [] -> true
+          | (parameter : Parameter.t) :: rest ->
+            count < max_parameters
+            && Parameter.valid parameter
+            && previous <= parameter.start
+            && boundary parameter.start
+            && boundary parameter.end_
+            && parameters parameter.end_ (count + 1) rest
+        in
+        valid_text ~max_bytes:max_label_bytes t.label
+        && (not (String.exists t.label ~f:(fun c -> Char.to_int c < 32)))
+        && Option.for_all
+             t.documentation
+             ~f:(valid_text ~max_bytes:max_documentation_bytes)
+        && parameters 0 0 t.parameters
+      ;;
+    end
+
+    module Signatures = struct
+      type t =
+        { signatures : Signature.t list
+        ; active_signature : int
+        ; active_parameter : int option
+        }
+      [@@deriving bin_io, equal]
+
+      let valid t =
+        let rec fits count remaining = function
+          | [] -> true
+          | signature :: rest ->
+            let bytes = Signature.bytes signature in
+            count < max_signatures
+            && bytes <= remaining
+            && Signature.valid signature
+            && fits (count + 1) (remaining - bytes) rest
+        in
+        fits 0 max_payload_bytes t.signatures
+        && t.active_signature >= 0
+        &&
+        match List.nth t.signatures t.active_signature with
+        | None -> false
+        | Some selection ->
+          Option.for_all t.active_parameter ~f:(fun parameter ->
+            parameter >= 0 && parameter < List.length selection.parameters)
+      ;;
+    end
+
+    type t =
+      | Hover of string
+      | Signature_help of Signatures.t
+    [@@deriving bin_io, equal]
+
+    let valid = function
+      | Hover text -> valid_hover text
+      | Signature_help values -> Signatures.valid values
+    ;;
+  end
+
+  module Mode = struct
+    type t =
+      | Disabled
+      | Enabled of int64 option
+    [@@deriving bin_io, equal]
+  end
+
+  module Request = struct
+    type t =
+      | Configure of Mode.t
+      | Trigger
+      | Await
+      | Cancel_wait
+      | Cancel of int64 * int64
+      | Resolve of int64 * int64 * Reply.t
+      | Publish_diagnostics of int64 * int64 * Diagnostic.t list
+      | Present_completion of int64 * int64 * Completion.t list
+      | Dismiss_completion of int64 * int64
+      | Present_information of int64 * int64 * Range.t option * Information.t
+      | Dismiss_information of int64 * int64
+      | Trigger_at_pointer
+    [@@deriving bin_io, equal]
+
+    let valid = function
+      | Configure (Enabled generation) -> Observation.valid_caller generation
+      | Cancel (view_generation, request_id)
+      | Dismiss_completion (view_generation, request_id)
+      | Dismiss_information (view_generation, request_id) ->
+        Int64.(view_generation > 0L && request_id > 0L)
+      | Resolve (view_generation, request_id, reply) ->
+        Int64.(view_generation > 0L && request_id > 0L) && Reply.valid reply
+      | Publish_diagnostics (view_generation, request_id, entries) ->
+        Int64.(view_generation > 0L && request_id > 0L) && Diagnostic.valid_batch entries
+      | Present_completion (view_generation, request_id, candidates) ->
+        Int64.(view_generation > 0L && request_id > 0L)
+        && Completion.valid_batch candidates
+      | Present_information (view_generation, request_id, range, content) ->
+        Int64.(view_generation > 0L && request_id > 0L)
+        && Option.for_all range ~f:Range.valid
+        && Information.valid content
+      | Configure Disabled | Trigger | Trigger_at_pointer | Await | Cancel_wait -> true
+    ;;
+  end
+
+  module Response = struct
+    type t =
+      | Ack
+      | Observed of Observation.t
+      | Wait_cancelled
+    [@@deriving bin_io, equal]
+
+    let valid = function
+      | Observed observation -> Observation.valid observation
+      | Ack | Wait_cancelled -> true
+    ;;
+  end
+end
+
+module Anchor = struct
+  module Scope = struct
+    type t =
+      | Placement of Attachment.t * int64
+      | Assistance of int64 * int64
+    [@@deriving bin_io, equal]
+
+    let revision = function
+      | Placement (_, revision) | Assistance (_, revision) -> revision
+    ;;
+
+    let valid = function
+      | Placement (_, revision) -> Int64.(revision >= 0L)
+      | Assistance (generation, revision) -> Int64.(generation > 0L && revision >= 0L)
+    ;;
+  end
+
+  module Target = struct
+    type t =
+      | Caret
+      | Range of Assistance.Range.t
+      | Diagnostic of int64 * int * Assistance.Range.t
+    [@@deriving bin_io, equal]
+
+    let valid = function
+      | Caret -> true
+      | Range range -> Assistance.Range.valid range
+      | Diagnostic (request_id, index, range) ->
+        Int64.(request_id > 0L)
+        && index >= 0
+        && index < Assistance.Diagnostic.max_entries
+        && Assistance.Range.valid range
+    ;;
+  end
+
+  module Query = struct
+    type t =
+      { scope : Scope.t
+      ; target : Target.t
+      }
+    [@@deriving bin_io, equal]
+
+    let valid t = Scope.valid t.scope && Target.valid t.target
+  end
+
+  module Unavailable = struct
+    type t =
+      | Hidden
+      | Disabled
+      | Unfocused
+      | Composing
+      | Unpainted
+      | Clipped
+    [@@deriving bin_io, equal, sexp_of]
+  end
+
+  module Observation = struct
+    type t =
+      | Visible of Assistance.Range.t * Editor_geometry_wire.t
+      | Unavailable of Unavailable.t
+    [@@deriving bin_io, equal]
+
+    let valid = function
+      | Unavailable _ -> true
+      | Visible (range, geometry) ->
+        Assistance.Range.valid range
+        && Editor_geometry_wire.is_valid geometry
+        && ((not (Int64.equal range.start range.end_)) || Float.equal geometry.width 0.)
+    ;;
+
+    let valid_for (query : Query.t) observation =
+      valid observation
+      &&
+      match observation with
+      | Unavailable _ -> true
+      | Visible (range, geometry) ->
+        Int64.equal geometry.revision (Scope.revision query.scope)
+        &&
+          (match query.target with
+          | Caret -> Int64.equal range.start range.end_
+          | Range expected | Diagnostic (_, _, expected) ->
+            Assistance.Range.equal expected range)
+    ;;
+  end
+
+  module Request = struct
+    type t =
+      | Read of Query.t
+      | Await_change of Query.t * Observation.t
+      | Cancel_wait
+    [@@deriving bin_io, equal]
+
+    let valid = function
+      | Read query -> Query.valid query
+      | Await_change (query, after) ->
+        Query.valid query && Observation.valid_for query after
+      | Cancel_wait -> true
+    ;;
+  end
+
+  module Response = struct
+    type t =
+      | Observed of Observation.t
+      | Wait_cancelled
+    [@@deriving bin_io, equal]
+
+    let valid = function
+      | Observed observation -> Observation.valid observation
+      | Wait_cancelled -> true
+    ;;
+  end
 end
 
 module Request = struct
@@ -244,6 +696,8 @@ module Request = struct
     | Await_changes of Handle.t * int64
     | Cancel_changes
     | Set_highlights of Target.t * Highlight.Layer.t * Highlight.Span.t list
+    | Assistance of Handle.t * Assistance.Request.t
+    | Anchor of Handle.t * Anchor.Request.t
   [@@deriving bin_io, equal]
 
   let sexp_of_t = function
@@ -258,6 +712,8 @@ module Request = struct
     | Await_changes _ -> Atom "Await_changes"
     | Cancel_changes -> Atom "Cancel_changes"
     | Set_highlights _ -> Atom "Set_highlights"
+    | Assistance _ -> Atom "Assistance"
+    | Anchor _ -> Atom "Anchor"
   ;;
 
   let valid = function
@@ -266,6 +722,9 @@ module Request = struct
     | Navigate (target, _, selection) -> Target.valid target && valid_selection selection
     | Await_changes (handle, after) -> Handle.valid handle && Int64.(after >= 0L)
     | Set_highlights (target, _, spans) -> Target.valid target && Highlight.valid spans
+    | Assistance (handle, request) ->
+      Handle.valid handle && Assistance.Request.valid request
+    | Anchor (handle, request) -> Handle.valid handle && Anchor.Request.valid request
     | Open _
     | Read _
     | Prepare_save _
@@ -289,6 +748,8 @@ module Response = struct
     | Resnapshot_required
     | Changes_cancelled
     | Highlights_set
+    | Assistance of Assistance.Response.t
+    | Anchor of Anchor.Response.t
   [@@deriving bin_io, equal]
 
   let sexp_of_t = function
@@ -303,5 +764,7 @@ module Response = struct
     | Resnapshot_required -> Atom "Resnapshot_required"
     | Changes_cancelled -> Atom "Changes_cancelled"
     | Highlights_set -> Atom "Highlights_set"
+    | Assistance _ -> Atom "Assistance"
+    | Anchor _ -> Atom "Anchor"
   ;;
 end

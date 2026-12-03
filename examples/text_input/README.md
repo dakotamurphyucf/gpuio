@@ -38,6 +38,14 @@ an explicit detach and remount under the same panel key. It also exercises
 guarded reload and recovers the dirty bytes on close. The application supplies
 backing versions without writing files. [Retained document walkthrough](retained_document_test.md)
 
+The [two-document retained assistance walkthrough](editor_assistance_test.md)
+combines diagnostics, completion, hover, signatures and source navigation in
+one application. For smaller focused samples, see the
+[diagnostics walkthrough](editor_diagnostics_test.md),
+[guarded completion walkthrough](editor_completion_test.md),
+[hover and signature walkthrough](editor_information_test.md), and
+[source navigation walkthrough](editor_navigation_test.md).
+
 The separate Rust `native_editor` test additionally exercises real macOS
 NSTextInputClient composition/commit and accessibility calls, clipboard,
 grapheme deletion, native key policy, focus, and composer auto-grow. It also checks

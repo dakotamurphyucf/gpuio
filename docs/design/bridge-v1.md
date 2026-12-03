@@ -1,4 +1,4 @@
-# Production bridge implementation contract (encoding family v1, epoch 7)
+# Production bridge implementation contract (encoding family v1, epoch 8)
 
 Implementation contract for OCH-7. Hosted acceptance is recorded in Linear. This is separate from the private foundation smoke
 protocol. No released protocol compatibility is promised before the first API
@@ -7,9 +7,16 @@ OCaml/Rust definitions and an independent full-field fixture.
 
 ## Exact version boundary
 
-The current handshake requires **epoch 7** in both runtimes. Epochs 1–6 and unknown
+The current handshake requires **epoch 8** in both runtimes. Epochs 1–7 and unknown
 future epochs are rejected before tree operations. The legacy positive signed
-capability mask is full (bits 0–62). Epoch 7 appends `Await_changes` (8) and
+capability mask is full (bits 0–62).
+
+Epoch 8 appends the editor document Assistance request and response. The native
+retained placement owns the bounded trigger slot and validates the exact request
+before acknowledging a producer reply. Await and withdrawal reuse the retained
+editor correlation and reply reservation. See [Retained source editor assistance](editor-documents.md#asynchronous-assistance).
+
+Epoch 7 appends `Await_changes` (8) and
 `Cancel_changes` (9) to the editor document requests. Await carries a document
 handle and nonnegative source revision. It replays a retained interval, reports
 overflow or parks until progress or close. Cancel uses the same correlation and

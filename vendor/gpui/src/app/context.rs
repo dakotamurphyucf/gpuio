@@ -554,14 +554,18 @@ impl<'a, T: 'static> Context<'a, T> {
         let focus_id = handle.id;
         let (subscription, activate) =
             window.new_focus_listener(Box::new(move |event, window, cx| {
+                // A focus frame can outlive the entity that owned the handle.
+                let Some(view) = view.upgrade() else {
+                    return false;
+                };
                 view.update(cx, |view, cx| {
                     if event.previous_focus_path.last() != Some(&focus_id)
                         && event.current_focus_path.last() == Some(&focus_id)
                     {
                         listener(view, window, cx)
                     }
-                })
-                .is_ok()
+                });
+                true
             }));
         self.defer(|_| activate());
         subscription
@@ -580,12 +584,15 @@ impl<'a, T: 'static> Context<'a, T> {
         let focus_id = handle.id;
         let (subscription, activate) =
             window.new_focus_listener(Box::new(move |event, window, cx| {
+                let Some(view) = view.upgrade() else {
+                    return false;
+                };
                 view.update(cx, |view, cx| {
                     if event.is_focus_in(focus_id) {
                         listener(view, window, cx)
                     }
-                })
-                .is_ok()
+                });
+                true
             }));
         self.defer(|_| activate());
         subscription
@@ -603,14 +610,17 @@ impl<'a, T: 'static> Context<'a, T> {
         let focus_id = handle.id;
         let (subscription, activate) =
             window.new_focus_listener(Box::new(move |event, window, cx| {
+                let Some(view) = view.upgrade() else {
+                    return false;
+                };
                 view.update(cx, |view, cx| {
                     if event.previous_focus_path.last() == Some(&focus_id)
                         && event.current_focus_path.last() != Some(&focus_id)
                     {
                         listener(view, window, cx)
                     }
-                })
-                .is_ok()
+                });
+                true
             }));
         self.defer(|_| activate());
         subscription
@@ -629,8 +639,11 @@ impl<'a, T: 'static> Context<'a, T> {
         let (subscription, activate) = window.focus_lost_listeners.insert(
             (),
             Box::new(move |window, cx| {
-                view.update(cx, |view, cx| listener(view, window, cx))
-                    .is_ok()
+                let Some(view) = view.upgrade() else {
+                    return false;
+                };
+                view.update(cx, |view, cx| listener(view, window, cx));
+                true
             }),
         );
         self.defer(|_| activate());
@@ -649,6 +662,9 @@ impl<'a, T: 'static> Context<'a, T> {
         let focus_id = handle.id;
         let (subscription, activate) =
             window.new_focus_listener(Box::new(move |event, window, cx| {
+                let Some(view) = view.upgrade() else {
+                    return false;
+                };
                 view.update(cx, |view, cx| {
                     if let Some(blurred_id) = event.previous_focus_path.last().copied()
                         && event.is_focus_out(focus_id)
@@ -661,8 +677,8 @@ impl<'a, T: 'static> Context<'a, T> {
                         };
                         listener(view, event, window, cx)
                     }
-                })
-                .is_ok()
+                });
+                true
             }));
         self.defer(|_| activate());
         subscription

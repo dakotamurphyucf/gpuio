@@ -9,6 +9,20 @@ use gpui::{
 use gpuio_protocol::{NodeId, v1::*};
 use std::{cell::Cell, collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
 
+pub(super) fn panel(window: &Window, width: f64) -> gpui::Div {
+    let viewport = crate::window_frame::content_bounds(window).size;
+    div()
+        .flex()
+        .flex_col()
+        .w(px(width as f32).min((viewport.width - px(16.)).max(px(1.))))
+        .max_h((viewport.height - px(16.)).max(px(1.)))
+        .p(px(8.))
+        .rounded(px(4.))
+        .bg(rgba(0x25272aff))
+        .border_1()
+        .border_color(rgba(0x80808080))
+}
+
 pub(super) struct State {
     kind: Kind,
     config: Arc<TooltipConfig>,
@@ -565,27 +579,14 @@ impl View {
                     }
                 }
             }
-            let mut panel = div()
+            let mut panel = panel(window, config.width)
                 .id(("gpuio-tooltip-panel", identity))
                 .role(if node.kind == Kind::HoverCard {
                     gpui::Role::Dialog
                 } else {
                     gpui::Role::Tooltip
                 })
-                .aria_label(config.label.clone())
-                .flex()
-                .flex_col()
-                .w(px(config.width as f32).min(
-                    (crate::window_frame::content_bounds(window).size.width - px(16.)).max(px(1.)),
-                ))
-                .max_h(
-                    (crate::window_frame::content_bounds(window).size.height - px(16.)).max(px(1.)),
-                )
-                .p(px(8.))
-                .rounded(px(4.))
-                .bg(rgba(0x25272aff))
-                .border_1()
-                .border_color(rgba(0x80808080));
+                .aria_label(config.label.clone());
             let (styled, states) =
                 super::apply_styles(panel, &node.style, panel_interaction, false);
             panel = styled;

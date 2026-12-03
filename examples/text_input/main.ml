@@ -276,5 +276,17 @@ let run_inputs () =
 let () =
   if Array.exists (Sys.get_argv ()) ~f:(String.equal "--retained-document-self-test")
   then Retained_document_test.run ()
+  else if Array.exists (Sys.get_argv ()) ~f:(String.equal "--retained-diagnostics")
+  then Editor_diagnostics_test.run ()
+  else if Array.exists (Sys.get_argv ()) ~f:(String.equal "--retained-completion")
+  then Editor_completion_test.run ()
+  else if Array.exists (Sys.get_argv ()) ~f:(String.equal "--retained-information")
+  then Editor_information_test.run ()
+  else if Array.exists (Sys.get_argv ()) ~f:(String.equal "--retained-navigation")
+  then Editor_navigation_test.run ()
+  else if Array.exists (Sys.get_argv ()) ~f:(String.equal "--retained-assistance-smoke")
+  then Editor_assistance_test.run ~quick:true ()
+  else if Array.exists (Sys.get_argv ()) ~f:(String.equal "--retained-assistance")
+  then Editor_assistance_test.run ~quick:false ()
   else run_inputs ()
 ;;

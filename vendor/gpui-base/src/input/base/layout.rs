@@ -1,6 +1,6 @@
 use std::{ops::Range, rc::Rc};
 
-use gpui::{Bounds, Half, Pixels, Point, ShapedLine, TextAlign, px};
+use gpui::{Bounds, Half, Pixels, Point, ShapedLine, Size, TextAlign, px};
 
 use super::{WrappingIndent, display_map::LineLayout};
 
@@ -16,6 +16,8 @@ pub(super) struct LastLayout {
     pub(super) source_revision: i64,
     pub(super) masked: bool,
     pub(super) range_origin: Point<Pixels>,
+    pub(super) anchor_clip: Option<Bounds<Pixels>>,
+    pub(super) anchor_window_viewport: Size<Pixels>,
     pub(super) visible_range: Range<usize>,
     pub(super) visible_buffer_lines: Vec<usize>,
     pub(super) visible_line_byte_offsets: Vec<usize>,

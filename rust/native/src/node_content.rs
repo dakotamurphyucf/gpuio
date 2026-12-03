@@ -293,8 +293,11 @@ impl View {
                         cx.stop_propagation();
                     });
             }
-            if node.kind == Kind::SourceEditor && element.style().text.font_family.is_none() {
-                element = element.font_family(crate::font_defaults::monospace(cx));
+            if node.kind == Kind::SourceEditor {
+                editor.project_retained_gutter(element.style(), cx);
+                if element.style().text.font_family.is_none() {
+                    element = element.font_family(crate::font_defaults::monospace(cx));
+                }
             }
             if node.editor_frame.is_some() {
                 element = self.editor_frame_element(element, tree, node, interaction, window, cx);

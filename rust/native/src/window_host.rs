@@ -253,6 +253,9 @@ pub(super) fn watch(view: &mut View, window: &mut Window, cx: &mut Context<View>
         .detach();
     cx.observe_window_activation(window, |view, window, cx| {
         if !window.is_window_active() {
+            view.refresh_completion(window, cx);
+            view.move_assistance_pointer(None, window, cx);
+            view.refresh_information(false, window, cx);
             view.cancel_chart_input(window, cx);
             #[cfg(target_os = "macos")]
             view.close_platform_popups(window, cx);

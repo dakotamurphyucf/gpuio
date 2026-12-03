@@ -2728,6 +2728,57 @@
     },
     {
       "sources": [
+        "examples/text_input/assistance_answers.ml",
+        "examples/text_input/editor_assistance_test.ml"
+      ],
+      "role": "test-support",
+      "walkthroughs": [
+        "examples/text_input/editor_assistance_test.md"
+      ],
+      "review": "reviewed"
+    },
+    {
+      "sources": [
+        "examples/text_input/editor_completion_test.ml"
+      ],
+      "role": "test-support",
+      "walkthroughs": [
+        "examples/text_input/editor_completion_test.md"
+      ],
+      "review": "reviewed"
+    },
+    {
+      "sources": [
+        "examples/text_input/editor_diagnostics_test.ml"
+      ],
+      "role": "test-support",
+      "walkthroughs": [
+        "examples/text_input/editor_diagnostics_test.md"
+      ],
+      "review": "reviewed"
+    },
+    {
+      "sources": [
+        "examples/text_input/editor_information_test.ml"
+      ],
+      "role": "test-support",
+      "walkthroughs": [
+        "examples/text_input/editor_information_test.md"
+      ],
+      "review": "reviewed"
+    },
+    {
+      "sources": [
+        "examples/text_input/editor_navigation_test.ml"
+      ],
+      "role": "test-support",
+      "walkthroughs": [
+        "examples/text_input/editor_navigation_test.md"
+      ],
+      "review": "reviewed"
+    },
+    {
+      "sources": [
         "examples/text_input/main.ml"
       ],
       "role": "application-entry",
@@ -2897,6 +2948,16 @@
         "examples/window_lifecycle/main.ml"
       ],
       "role": "application-entry",
+      "walkthroughs": [
+        "examples/window_lifecycle/main.md"
+      ],
+      "review": "reviewed"
+    },
+    {
+      "sources": [
+        "examples/window_lifecycle/native_quit.ml"
+      ],
+      "role": "test-support",
       "walkthroughs": [
         "examples/window_lifecycle/main.md"
       ],

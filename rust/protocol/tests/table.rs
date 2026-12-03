@@ -436,7 +436,7 @@ fn managed_tables_require_a_distinct_negotiated_capability() {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>(),
-        "0007fc0000000000010000"
+        "0008fc0000000000010000"
     );
     assert_eq!(gpuio_protocol::decode(&bytes), Ok(hello));
 }

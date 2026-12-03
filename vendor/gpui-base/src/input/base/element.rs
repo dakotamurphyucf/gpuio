@@ -55,6 +55,48 @@ const MAX_HIGHLIGHT_LINE_LENGTH: usize = 10_000;
 const FOLD_CHEVRON_RIGHT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#;
 const FOLD_CHEVRON_DOWN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#;
 
+fn source_diagnostic_colors<M: InputModeKind>(
+    state: &InputBaseState<M>,
+    cx: &App,
+) -> crate::input::DiagnosticColors {
+    let background = state
+        .source_gutter_background
+        .unwrap_or(state.editor_style.background);
+    state
+        .editor_style
+        .diagnostics
+        .for_source(background, &crate::Theme::global(cx).tokens)
+}
+
+fn compose_source_diagnostics<M: InputModeKind>(
+    state: &InputBaseState<M>,
+    styles: Vec<(Range<usize>, HighlightStyle)>,
+    visible: Range<usize>,
+    cx: &App,
+) -> Option<Vec<(Range<usize>, HighlightStyle)>> {
+    let Some(diagnostics) = state.source_diagnostics() else {
+        return (!styles.is_empty()).then_some(styles);
+    };
+    let start = diagnostics
+        .runs
+        .partition_point(|span| span.range.end <= visible.start);
+    let colors = source_diagnostic_colors(state, cx);
+    let end = visible.end;
+    compose_decorations(
+        styles,
+        diagnostics.runs[start..]
+            .iter()
+            .take_while(|span| span.range.start < end)
+            .map(|span| {
+                (
+                    span.range.clone(),
+                    diagnostic_highlight_style(span.severity, colors),
+                )
+            }),
+        visible,
+    )
+}
+
 fn compose_decorations(
     mut styles: Vec<(Range<usize>, HighlightStyle)>,
     decorations: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
@@ -1514,6 +1556,60 @@ impl<M: InputModeKind> TextElement<M> {
         lines
     }
 
+    fn paint_source_diagnostic_points(
+        &self,
+        layout: &LastLayout,
+        origin: Point<Pixels>,
+        input_bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let state = self.state.read(cx);
+        let Some(diagnostics) = state.source_diagnostics() else {
+            return;
+        };
+        let Some(&start) = layout.visible_line_byte_offsets.first() else {
+            return;
+        };
+        let first = diagnostics
+            .points
+            .partition_point(|span| span.range.start < start);
+        let mut indices = diagnostics.points[first..].iter().peekable();
+        let colors = source_diagnostic_colors(state, cx);
+        let mut y = layout.visible_top;
+        for (line, &line_start) in layout.lines.iter().zip(&layout.visible_line_byte_offsets) {
+            let line_end = line_start + line.len();
+            while let Some(point_span) = indices.next_if(|span| span.range.start <= line_end) {
+                let Some(offset) = point_span.range.start.checked_sub(line_start) else {
+                    continue;
+                };
+                let Some(position) = line.position_for_index(offset, layout, false) else {
+                    continue;
+                };
+                let Some(color) = diagnostic_highlight_style(point_span.severity, colors)
+                    .underline
+                    .and_then(|underline| underline.color)
+                else {
+                    continue;
+                };
+                let position = origin + position + point(layout.line_number_width, y);
+                let marker = Bounds::new(
+                    position + point(px(0.), layout.line_height - px(4.)),
+                    size(px(2.), px(4.)),
+                );
+                let left = input_bounds.left() + layout.line_number_width;
+                if marker.left() >= left
+                    && marker.right() <= input_bounds.right()
+                    && marker.top() >= input_bounds.top()
+                    && marker.bottom() <= input_bounds.bottom()
+                {
+                    window.paint_quad(fill(marker, color));
+                }
+            }
+            y += line.size(layout.line_height).height;
+        }
+    }
+
     /// First usize is the offset of skipped.
     fn highlight_lines(
         &mut self,
@@ -1550,10 +1646,16 @@ impl<M: InputModeKind> TextElement<M> {
                     compose_decoration_collections(
                         Vec::new(),
                         state.extras.decoration_layers().into_iter(),
-                        visible_byte_range,
+                        visible_byte_range.clone(),
                     )
                 })
                 .flatten();
+            let styles = compose_source_diagnostics(
+                state,
+                styles.unwrap_or_default(),
+                visible_byte_range,
+                cx,
+            );
             return match state.source_highlights() {
                 None => styles,
                 Some(highlights) => {
@@ -1664,6 +1766,8 @@ impl<M: InputModeKind> TextElement<M> {
             .unwrap_or_default();
         }
         styles = gpui::combine_highlights(diagnostic_styles, styles).collect();
+        styles =
+            compose_source_diagnostics(state, styles, visible_byte_range, cx).unwrap_or_default();
 
         // Some sources reach outside the flushed groups — a diagnostic
         // straddling the viewport edge, or any range inside a folded region —
@@ -1939,6 +2043,8 @@ impl<M: InputModeKind> Element for TextElement<M> {
             source_revision: state.bridge_revision(),
             masked: state.masked,
             range_origin: Point::default(),
+            anchor_clip: None,
+            anchor_window_viewport: Default::default(),
             visible_range,
             visible_buffer_lines,
             visible_line_byte_offsets,
@@ -2160,7 +2266,11 @@ impl<M: InputModeKind> Element for TextElement<M> {
             let other_line_runs = vec![TextRun {
                 len: line_number_len,
                 font: style.font(),
-                color: state.editor_style.muted_foreground,
+                color: state
+                    .source_gutter_foreground
+                    .map_or(state.editor_style.muted_foreground, |color| {
+                        color.opacity(0.75)
+                    }),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -2168,7 +2278,9 @@ impl<M: InputModeKind> Element for TextElement<M> {
             let current_line_runs = vec![TextRun {
                 len: line_number_len,
                 font: style.font(),
-                color: state.editor_style.foreground,
+                color: state
+                    .source_gutter_foreground
+                    .unwrap_or(state.editor_style.foreground),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -2353,7 +2465,15 @@ impl<M: InputModeKind> Element for TextElement<M> {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (focus_handle, show_cursor, disabled, selected_range, editor_style, editor_paddings) = {
+        let (
+            focus_handle,
+            show_cursor,
+            disabled,
+            selected_range,
+            editor_style,
+            editor_paddings,
+            source_gutter_background,
+        ) = {
             let state = self.state.read(cx);
             (
                 state.focus_handle.clone(),
@@ -2365,6 +2485,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
                     .unwrap_or(*state.active_selection()),
                 state.editor_style.clone(),
                 state.editor_paddings,
+                state.source_gutter_background,
             )
         };
         let focused = focus_handle.is_focused(window);
@@ -2601,6 +2722,14 @@ impl<M: InputModeKind> Element for TextElement<M> {
             }
         }
 
+        self.paint_source_diagnostic_points(
+            &prepaint.last_layout,
+            origin + point(scroll_offset, px(0.)),
+            input_bounds,
+            window,
+            cx,
+        );
+
         // Paint blinking cursors (shared blink state for all carets)
         if focused && show_cursor {
             for cursor_info in prepaint.cursor_infos_with_scroll() {
@@ -2617,8 +2746,8 @@ impl<M: InputModeKind> Element for TextElement<M> {
             // Always give it an opaque editor background when the theme does not
             // provide a dedicated gutter color, and cover the complete gutter so
             // text cannot show through its right-side spacing/fold-icon area.
-            let gutter_bg = editor_style
-                .editor_gutter_background
+            let gutter_bg = source_gutter_background
+                .or(editor_style.editor_gutter_background)
                 .unwrap_or(editor_background);
             let gutter_bounds = editor_gutter_bounds(
                 input_bounds,
@@ -2676,6 +2805,18 @@ impl<M: InputModeKind> Element for TextElement<M> {
             });
         }
 
+        let anchor_window_viewport = window.viewport_size();
+        let anchor_clip = (window.element_opacity() > 0.0).then(|| {
+            let left = input_bounds.left() + prepaint.last_layout.line_number_width;
+            let text_bounds = Bounds::new(
+                point(left, input_bounds.top()),
+                size(
+                    (input_bounds.right() - left).max(px(0.)),
+                    input_bounds.size.height,
+                ),
+            );
+            window.content_mask().bounds.intersect(&text_bounds)
+        });
         self.state.update(cx, |state, cx| {
             let geometry_changed = state.last_bounds != Some(bounds)
                 || state.input_bounds != input_bounds
@@ -2686,6 +2827,8 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 });
             let mut layout = prepaint.last_layout.clone();
             layout.range_origin = origin + point(scroll_offset, px(0.));
+            layout.anchor_clip = anchor_clip;
+            layout.anchor_window_viewport = anchor_window_viewport;
             state.last_layout = Some(layout);
             state.last_layout_scroll_offset = prepaint.cursor_scroll_offset;
             state.last_bounds = Some(bounds);

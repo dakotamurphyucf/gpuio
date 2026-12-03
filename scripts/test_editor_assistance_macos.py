@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Drive the public retained assistance example with macOS AX, keyboard and IME."""
+import argparse
+import ctypes as C
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import time
+
+from mac_input_source import Sources, foreground_keys, japanese_source
+from test_agent_chat import Mac
+from test_canvas import screenshot
+from test_gallery import GalleryMouse, element_rect
+from test_macos_text_selection import Geometry, Selection, utf16
+
+TITLE = "GPUIO retained assistance"
+EDITOR = "Assistance source"
+TARGET = "Assistance definition"
+ROLE = "AXTextArea"
+SOURCE = "<prompt λ>\r\n<script>\r\nlet result = convert(c, offset)\r\n</script>\r\n"
+COMPLETED = SOURCE.replace("(c,", "(café,", 1)
+DESTINATION_PREFIX = "(* context *)\r\n" * 22 + "let "
+SIGNATURE = "Signature help. Active parameter offset"
+HOVER = "Calibration offset in degrees."
+CHORD = (1 << 20) | (1 << 17)
+
+
+def exercise(mac, child, log_path, output):
+    equal = mac.cf.CFEqual
+    equal.restype, equal.argtypes = C.c_bool, [C.c_void_p, C.c_void_p]
+    mouse = GalleryMouse(mac)
+    selections = Selection(mac)
+
+    def wait(predicate, reason):
+        deadline = time.monotonic() + 9
+        while time.monotonic() < deadline:
+            if child.poll() is not None:
+                raise RuntimeError(f"Process exited {child.returncode} while awaiting {reason}")
+            if result := predicate():
+                return result
+            time.sleep(.025)
+        mac.dump(TITLE)
+        raise RuntimeError(f"Timed out awaiting {reason}")
+
+    def occurrences(entry):
+        return log_path.read_text(errors="replace").count(entry)
+
+    def found(label):
+        node = mac.find(TITLE, label, search_files=True)
+        if node:
+            mac.release(node)
+        return bool(node)
+
+    def focused(label=EDITOR, role=ROLE):
+        node = mac.find(TITLE, label, role, search_files=True)
+        current = mac.attr(mac.app, "AXFocusedUIElement")
+        try:
+            return bool(current and node and equal(current, node))
+        finally:
+            if current:
+                mac.release(current)
+            if node:
+                mac.release(node)
+
+    def value():
+        return mac.field(TITLE, EDITOR, ROLE)
+
+    def select(location=None, focus=False):
+        node = mac.wait_find(TITLE, EDITOR, ROLE)
+        try:
+            if focus:
+                mac.set(node, "AXFocused", mac.true)
+            if location is not None:
+                selections.set(node, location, 0)
+            return selections.read(node)
+        finally:
+            mac.release(node)
+
+    def point_at(location):
+        node = mac.wait_find(TITLE, EDITOR, ROLE)
+        try:
+            bounds = Geometry(mac, node).bounds(location, 1)
+            target = (bounds["x"] + bounds["width"] / 3,
+                      bounds["y"] + bounds["height"] / 2)
+            mouse.check_owner(target)
+            mouse.send(5, target)
+        finally:
+            mac.release(node)
+
+    def command(key, operation):
+        entry = f"GPUIO_ASSISTANCE_REQUEST {operation}"
+        previous = occurrences(entry)
+        mac.key(key, CHORD)
+        wait(lambda: occurrences(entry) > previous, f"scoped {operation} command")
+
+    wait(lambda: occurrences("GPUIO_ASSISTANCE_READY"), "reopened source editor")
+    for marker in ("BURST 64", "SINGLE_READER_BUSY_CANCELLED", "MOUNT_SCOPE_RETIRED",
+                   "DOCUMENT_REOPENED"):
+        assert occurrences(f"GPUIO_ASSISTANCE_{marker}") == 1, marker
+    argument = utf16(SOURCE[:SOURCE.index("(c,") + 2])
+    at_offset = utf16(SOURCE[:SOURCE.index("offset") + 1])
+    wait(lambda: value() == SOURCE, "exact Unicode and CRLF source")
+    select(argument, focus=True)
+    wait(lambda: focused() and select() == [argument, 0], "native editor focus and caret")
+
+    command(2, "diagnostics")
+    wait(lambda: occurrences("GPUIO_ASSISTANCE_PRESENTED diagnostics"), "three diagnostics")
+    assert value() == SOURCE
+    screenshot(mac, output / "diagnostics.png", title=TITLE)
+
+    command(38, "completion")
+    wait(lambda: found("Completions") and found("constant") and found("café"),
+         "accessible completion list and both items")
+    wait(lambda: focused("constant", None), "first accessible completion item")
+    assert value() == SOURCE and select() == [argument, 0]
+    screenshot(mac, output / "completion.png", title=TITLE)
+    mac.key(125)
+    wait(lambda: focused("café", None), "next accessible completion item")
+    mac.key(36)
+    wait(lambda: value() == COMPLETED and not found("Completions") and focused(),
+         "native UTF-8 completion and editor focus restoration")
+    mac.key(6, 1 << 20)
+    wait(lambda: value() == SOURCE and select() == [argument, 0] and focused(),
+         "one native Undo restores original bytes and caret")
+
+    select(at_offset)
+    wait(lambda: select() == [at_offset, 0], "offset caret")
+    point_at(at_offset)
+    command(4, "hover")
+    wait(lambda: found("Hover information") and found(HOVER), "accessible hover")
+    assert value() == SOURCE and focused() and select() == [at_offset, 0]
+    screenshot(mac, output / "hover.png", title=TITLE)
+    mac.key(53)
+    wait(lambda: not found("Hover information"), "Escape retires hover")
+
+    previous = occurrences("GPUIO_ASSISTANCE_REJECTED signature Stale_request")
+    command(1, "signature")
+    mac.key(123)
+    wait(lambda: occurrences("GPUIO_ASSISTANCE_REJECTED signature Stale_request") > previous,
+         "outdated reply rejected at equal source revision")
+    assert not found(SIGNATURE) and value() == SOURCE
+    mac.key(124)
+    wait(lambda: select() == [at_offset, 0], "caret returns without changing source")
+
+    window = mac.window(TITLE)
+    size = (C.c_double * 2)(630., 465.)
+    create = mac.ax.AXValueCreate
+    create.restype, create.argtypes = C.c_void_p, [C.c_int, C.c_void_p]
+    resized = create(2, C.byref(size))
+    try:
+        assert resized
+        mac.set(window, "AXSize", resized)
+        wait(lambda: element_rect(mac, window)[2] >= 629., "native window resize")
+    finally:
+        if resized:
+            mac.release(resized)
+        mac.release(window)
+    command(1, "signature")
+    wait(lambda: found(SIGNATURE) and found("convert(temperature, offset)"),
+         "active parameter after resize")
+    assert focused() and select() == [at_offset, 0] and value() == SOURCE
+    screenshot(mac, output / "signature-resized.png", title=TITLE)
+
+    sources = Sources(mac)
+    (output / "ime").mkdir(mode=0o700)
+    try:
+        with japanese_source(sources, output / "ime"):
+            time.sleep(.5)
+            foreground_keys(mac)
+            select(at_offset, focus=True)
+            wait(lambda: focused() and select() == [at_offset, 0], "focused Japanese input")
+            time.sleep(.3)
+            command(1, "signature")
+            wait(lambda: found(SIGNATURE), "signature before native IME")
+            marks = occurrences("GPUIO_ASSISTANCE_MARKED")
+            for key in (45, 34):
+                mac.key(key)
+                time.sleep(.14)
+            wait(lambda: occurrences("GPUIO_ASSISTANCE_MARKED") > marks
+                 and not found(SIGNATURE) and "に" in value(), "genuine Japanese marked text")
+            screenshot(mac, output / "marked.png", title=TITLE)
+            commands = occurrences("GPUIO_ASSISTANCE_REQUEST completion")
+            mac.key(38, CHORD)
+            time.sleep(.35)
+            assert occurrences("GPUIO_ASSISTANCE_REQUEST completion") == commands
+            assert "に" in value() and not found("Completions") and focused()
+            for _ in range(3):
+                mac.key(53)
+                time.sleep(.13)
+            wait(lambda: value() == SOURCE, "IME Escape restores original authored bytes")
+    finally:
+        sources.close()
+
+    select(at_offset, focus=True)
+    wait(lambda: focused() and select() == [at_offset, 0], "origin focus after IME restoration")
+    command(5, "definition")
+    wait(lambda: occurrences("GPUIO_ASSISTANCE_PRESENTED definition"), "definition revealed")
+    node = mac.wait_find(TITLE, TARGET, ROLE)
+    try:
+        start = utf16(DESTINATION_PREFIX)
+        selections.expect(node, "convert", start, 7)
+
+        def revealed_bounds():
+            bounds = Geometry(mac, node).bounds(start, 7)
+            x, y, width, height = element_rect(mac, node)
+            if (bounds["width"] > 0 and bounds["height"] > 0
+                    and x <= bounds["x"] < x + width
+                    and y <= bounds["y"] < bounds["y"] + bounds["height"] <= y + height):
+                return bounds
+            return None
+
+        bounds = wait(revealed_bounds, "definition's selected text inside the scroll viewport")
+    finally:
+        mac.release(node)
+    assert value() == SOURCE and focused() and select() == [at_offset, 0]
+    screenshot(mac, output / "definition-revealed.png", title=TITLE)
+
+    presented = occurrences("GPUIO_ASSISTANCE_PRESENTED signature")
+    command(1, "signature")
+    window = mac.window(TITLE)
+    close = mac.attr(window, "AXCloseButton")
+    try:
+        assert close
+        mac.perform(close, "AXPress")
+    finally:
+        if close:
+            mac.release(close)
+        mac.release(window)
+    assert child.wait(timeout=8) == 0
+    assert occurrences("GPUIO_ASSISTANCE_SCOPE_JOINED") == 1
+    assert occurrences("GPUIO_ASSISTANCE_PRESENTED signature") == presented
+    return {"definitionSelectionUtf16": [start, 7], "definitionBounds": bounds}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    binary, output = args.binary.resolve(), args.output.resolve()
+    output.mkdir(mode=0o700)
+    (output / "home").mkdir(mode=0o700)
+    (output / "tmp").mkdir(mode=0o700)
+    env = {
+        "HOME": str(output / "home"), "TMPDIR": str(output / "tmp"),
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C",
+    }
+    for key in ("OCAMLRUNPARAM", "RUST_BACKTRACE", "RUST_LIB_BACKTRACE"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    log_path = output / "native.log"
+    with log_path.open("xb") as log:
+        child = subprocess.Popen([binary, "--retained-assistance"], cwd=output, env=env,
+                                 start_new_session=True, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            observed = exercise(Mac(child.pid, child), child, log_path, output)
+        finally:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGTERM)
+                try:
+                    child.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait(timeout=4)
+    digest = hashlib.sha256()
+    with binary.open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+    print(json.dumps({
+        "binary": str(binary), "sha256": digest.hexdigest(), "status": "passed",
+        "keyboardCompletionOneUndo": True, "delayedCaretChangeRejected": True,
+        "actualJapaneseIMEAndRestoredInputSources": True, "closeJoinedProducer": True,
+        "captures": sorted(str(path) for path in output.glob("*.png")),
+        **observed,
+    }, indent=2))
+
+
+if __name__ == "__main__":
+    main()

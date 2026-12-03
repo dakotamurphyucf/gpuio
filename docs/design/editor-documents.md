@@ -29,6 +29,12 @@ view lease and starts a fresh undo history, including when the caller reuses
 the same view key. Effects that require an attachment use the corresponding
 document snapshot to bind the action to that exact native view.
 
+The retained source editor uses its resolved solid, opaque background and
+foreground for the line-number gutter. The current line number uses the full
+foreground and other line numbers use a softer tint. Unspecified colors keep
+the native theme defaults. Restyling the same view preserves the attachment,
+source revision, selection, and undo history.
+
 ## Atomic edits and navigation
 
 Capture an attached snapshot with `Gpuio_eio.Editor_document.read`. Build edit
@@ -198,3 +204,192 @@ accessibility cells and the AppKit range frame.
 [Native text input example](../../examples/text_input/README.md)
 
 [Native source editor qualification](../evidence/native-source-editor-qualification.md)
+
+## Asynchronous assistance
+
+The [combined public example](../../examples/text_input/editor_assistance_test.md)
+uses one scoped producer for diagnostics, completion, hover, signature help and
+navigation across two retained documents. It includes a self-closing smoke and
+a physical keyboard and input-method driver for macOS.
+
+Enable `Gpuio_eio.Editor_document.Assistance` on an attached retained source
+editor. An Eio fiber in the consumer scope reads semantic observations through
+`await`. Configure emits an initial observation and `trigger` requests an
+explicit observation. Native source, selection, focus, availability and
+composition changes produce subsequent observations. The editor observes
+placement and input state without serializing the source. Use
+`Editor_document.read` if a producer needs bytes, and compare its document
+incarnation and source revision with the observation before using them.
+Native result admission also checks the retained placement and input context.
+
+Each retained placement holds one newest request, one unread copy of its
+metadata and one parked reader. A burst coalesces to the newest observation,
+which supersedes the earlier request even at the same source revision. The
+reader receives an opaque observation with the document incarnation, placement
+generation, request identity, optional caller generation, original UTF-8 byte
+selection/caret, focus, availability and composition. A second parked reader
+returns `Busy`. Eio cancellation withdraws that exact wait. A detached
+placement returns `Stale_view` to its reader, a closed application returns
+`Closed`, and a remount starts with assistance disabled. Reapply configuration
+when the caller's source mapping changes.
+
+`cancel` and `resolve` take the exact observation. Native rechecks the current
+placement and current input context, then consumes only the matching request.
+A late, repeated or superseded operation returns `Stale_request` and leaves any
+replacement available. Composing or unavailable placements cannot admit a result.
+A reply can contain at most 64 KiB of UTF-8 without NUL and 128 half-open ranges.
+Endpoints use original source bytes and must be within the source and at
+Unicode scalar and CRLF boundaries. An invalid range leaves the current
+request available for correction. `Limit_exceeded` covers exhausted native
+identity or bridge capacity, and constructors reject over-limit payloads
+before transport. A successful resolve acknowledges admission. It performs
+no edit, displays no result and grants no future mutation authority.
+
+## Visible caret and range anchors
+
+Use `Gpuio_eio.Editor_document.Anchor.Scope` to capture the mounted placement
+and source revision from an existing document snapshot or an assistance
+observation. The latter needs no source read. `Anchor.read` returns a
+`Gpuio.Editor_anchor` value. The caret target follows the active selection's
+directed head and returns zero width with the native line height. A range uses
+half-open original UTF-8 byte offsets and the geometry of its laid-out glyphs
+and endpoint carets. A range that splits a Unicode scalar or a CRLF pair
+returns `Invalid_range`.
+
+Visible coordinates use logical pixels relative to the window content. An
+anchor requires a completed paint, an active focused editor and a range wholly
+inside the editor's content clip. A hidden, disabled, unfocused or composing
+editor, a pending layout or a clipped range yields a typed unavailable
+observation. The existing ordinary range geometry query can also describe
+unclipped overscan. A changed revision or retired attachment ends the anchor's
+scope.
+
+Pass the returned observation to `Anchor.await_change` to react to native
+selection, viewport and paint changes, including scrolling and resizing at the
+same source revision. The bridge parks one waiter per placement, coalesces
+changes to the latest sample and withdraws the exact waiter on Eio
+cancellation. An unchanged paint requests no extra frame and sends no new
+result. The anchor API leaves source, undo history, selection and focus intact.
+
+## Revisioned diagnostics
+
+Build each diagnostic with `Gpuio.Editor_diagnostic.Entry.create`. A severity,
+a half-open original-byte source range, and a nonempty UTF-8 message form one
+entry. `Batch.create` keeps caller order and bounds the layer to 256 entries,
+1,024 bytes per message, and 32 KiB across all messages.
+
+Apply the batch through `Gpuio_eio.Editor_document.Diagnostics.replace` with the
+exact current assistance observation. Native validates every range against the
+same source revision before consuming the request. Invalid batches leave the old
+layer and the pending request intact. An empty batch clears the current layer.
+Publishing does not read or edit source, move focus or selection, or change undo.
+
+Higher severity wins where decorations overlap. A zero-width range paints a
+point marker without inserting a character. Both forms preserve lexical and
+semantic foregrounds. Diagnostics clear on source revision changes or when the
+caller disables or replaces its assistance generation. Existing entries remain
+distinct even when their painted spans coincide.
+
+Each returned `Detail.t` identifies one exact batch entry in caller order.
+`Detail.read_anchor` locates the result as visible window-content geometry.
+`Anchor.await_change` follows the same entry until it becomes unavailable or
+its revision, view, or batch is retired. A caller can scope its passive
+presentation and cancel that observer on explicit dismissal. Geometry and
+displayed messages should be removed as soon as their observation retires.
+
+The native text input example's `--retained-diagnostics` window shows all three
+decoration forms. Command–Shift–D (Control–Shift–D on Linux) shows the point
+detail while the editor keeps focus. Escape dismisses it. Editing the source
+retires the previous diagnostic detail.
+
+## Guarded completion
+
+A completion candidate carries a nonempty single-line label, one
+`Editor_document.Edit.t` in the observed source's UTF-8 byte coordinates, and a
+directed selection in the resulting source. Build the candidate and its batch
+with `Gpuio.Editor_completion`. A batch preserves order and accepts up to 32
+candidates, 256 bytes per label, 16 KiB per replacement, and 64 KiB of combined
+label and replacement bytes.
+
+`Gpuio_eio.Editor_document.Completion.present` uses the exact current assistance
+request and a caret from a completed native paint. The retained view must be
+focused, visible and editable, with no marked input. Native checks candidate
+ranges against the original source without copying the document. Showing a
+list leaves editor focus, selection, text and undo intact.
+
+Up and Down move the list highlight, Return accepts its current row, and
+Escape dismisses. A pointer can accept a row while focus stays in the editor.
+`Completion.Offer.dismiss` dismisses only its exact offer. Native retires the
+list when its attachment, revision, selection, eligibility or request changes,
+or when its anchor is no longer available. Normal editor keys and input-method
+handling resume as soon as the offer retires.
+
+Acceptance rechecks the native context and applies one edit through the
+retained document's guarded edit path. The requested selection is validated
+against the edited bytes. Invalid edits preserve text, selection and undo.
+One undo restores the pre-completion text and selection after a successful
+source change. Candidate generation and file access belong to the caller.
+
+Run the text input example with `--retained-completion`. Place the caret after
+the first line's `c` and press Command–Shift–J (Control–Shift–J on Linux) to try
+the delayed candidates.
+
+## Passive hover and signature help
+
+`Gpuio.Editor_information.Hover.create` accepts up to 4,096 bytes of plain
+UTF-8 text. A signature has a single-line label of up to 1,024 bytes, optional
+plain documentation of up to 4,096 bytes, and at most 16 ordered nonempty
+parameter spans. Parameter endpoints are UTF-8 byte boundaries in the label.
+`Signatures.create` admits up to eight signatures with an active signature and
+optional active parameter, within 32 KiB of combined label and documentation
+text. The card shows the active signature, highlights the active parameter and
+includes its name in accessibility.
+
+Use `Gpuio_eio.Editor_document.Information.present` with the exact current
+assistance observation and its original caret or source range. Native places a
+passive card against the visible editor anchor. Rendering, replacing or
+`Information.Offer.dismiss` leaves the editor's text, selection, focus and undo
+unchanged. Escape dismisses a visible card. Changing the input context,
+superseding the request or detaching the retained view retires it. Scrolling or
+resizing can move a card while its anchor stays visible. A clipped card anchor
+retires, and returning to the original position requires a fresh observation.
+
+`Assistance.trigger_at_pointer` starts a pointer observation on a focused,
+painted source view. It resolves an original byte position without reading the
+source into the application. For that pointer episode, a changed byte produces
+`At_pointer`; leaving the source produces `Pointer_left`. Changing native input
+context or requesting a regular observation ends the episode. The consumer can
+start a new pointer episode explicitly. Composition retires old offers and makes
+new information unavailable until native input is eligible again.
+
+The [public native sample](../../examples/text_input/editor_information_test.md)
+uses `--retained-information` to show both kinds of card with delayed replies.
+
+## Source locations and navigation intents
+
+Use `Gpuio.Editor_navigation` to give a definition or reference an opaque source
+identity and an original UTF-8 byte range. A provider can return up to 32 ordered
+choices. The application interprets the source identity and owns its resolver,
+permissions, route freshness and activation policy.
+
+When the user chooses a location, `Editor_document.Navigation_intent.admit`
+consumes the exact current observation of the focused origin. A later caret,
+revision, retained placement or caller-generation change invalidates an old
+request. Finish any asynchronous provider lookup before admitting the choice
+for activation. Admission grants no file or project access. The application
+keeps its route and authority current while the destination mounts. Verify its
+provider-side source version before binding, including after a delayed mount.
+
+Bind the resolved source and intended destination snapshot with
+`Navigation_intent.Destination.bind`. A missing source, a substituted identity,
+a foreign document or a detached snapshot gives a typed failure. The bound
+capability holds only identity, revision, placement and range. The existing
+retained navigation command rechecks that exact destination at execution. A
+reopened document, changed revision or replaced placement cannot receive the
+old range. `Select` selects it and `Reveal` also scrolls its head into view.
+Both preserve focus, bytes and undo history, so an application can choose any
+additional focus behavior through its existing editor view command.
+
+The [public native sample](../../examples/text_input/editor_navigation_test.md)
+uses `--retained-navigation` for a deterministic definition and reference
+journey across two retained documents.

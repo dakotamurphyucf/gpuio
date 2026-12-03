@@ -275,6 +275,11 @@ impl View {
                     cx.stop_propagation();
                     return;
                 }
+                if view.completion_key(&event.keystroke, window, cx)
+                    || view.information_key(&event.keystroke, window, cx)
+                {
+                    return;
+                }
                 if !view.command_shortcut(&event.keystroke, ShortcutPriority::Override, window, cx)
                 {
                     view.list_input_key(&event.keystroke, window, cx);

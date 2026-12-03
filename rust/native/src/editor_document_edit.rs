@@ -5,22 +5,38 @@ use gpuio_protocol::{
 };
 use std::ops::Range;
 
-pub(super) fn selection(selection: &EditorSelection, text: &str) -> Result<(usize, usize), Error> {
-    fn offset(value: i64, text: &str) -> Option<usize> {
-        let offset = usize::try_from(value).ok()?;
-        if !text.is_char_boundary(offset) {
-            return None;
-        }
-        // Native cursors treat CRLF as one newline.
-        if offset > 0 && text.as_bytes().get(offset - 1..offset + 1) == Some(b"\r\n") {
-            return None;
-        }
-        Some(offset)
+fn source_byte(value: i64, text: &str) -> Option<usize> {
+    let offset = usize::try_from(value).ok()?;
+    if !text.is_char_boundary(offset) {
+        return None;
     }
+    // Native cursors treat CRLF as one newline.
+    if offset > 0 && text.as_bytes().get(offset - 1..offset + 1) == Some(b"\r\n") {
+        return None;
+    }
+    Some(offset)
+}
+
+pub(super) fn selection(selection: &EditorSelection, text: &str) -> Result<(usize, usize), Error> {
     Ok((
-        offset(selection.anchor, text).ok_or(Error::InvalidSelection)?,
-        offset(selection.head, text).ok_or(Error::InvalidSelection)?,
+        source_byte(selection.anchor, text).ok_or(Error::InvalidSelection)?,
+        source_byte(selection.head, text).ok_or(Error::InvalidSelection)?,
     ))
+}
+
+pub(super) fn validate_assistance_ranges(
+    text: &str,
+    ranges: &[gpuio_protocol::editor_assistance::Range],
+) -> Result<(), Error> {
+    for range in ranges {
+        if range.start > range.end
+            || source_byte(range.start, text).is_none()
+            || source_byte(range.end, text).is_none()
+        {
+            return Err(Error::InvalidRange);
+        }
+    }
+    Ok(())
 }
 
 /// The output is transient, bounded, and constructed without touching native

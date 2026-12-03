@@ -117,13 +117,291 @@ module Changes = struct
   ;;
 end
 
-let request_placement t ~(if_current : Snapshot.t) ~message ~decode =
+module Assistance = struct
+  module Value = Gpuio.Editor_assistance
+  module Expert = Value.Expert
+
+  module Request = struct
+    type t =
+      { owner : document
+      ; id : Value.Request_id.t
+      ; view_generation : Value.View_generation.t
+      ; caller_generation : Value.Caller_generation.t option
+      ; context : Value.Context.t
+      ; trigger : Value.Trigger.t
+      }
+
+    let document t = handle t.owner
+    let id t = t.id
+    let view_generation t = t.view_generation
+    let caller_generation t = t.caller_generation
+    let context t = t.context
+    let trigger t = t.trigger
+
+    let of_wire
+          owner
+          ({ request_id; view_generation; caller_generation; context; trigger } :
+            Expert.Wire.Observation.t)
+      =
+      let open Or_error.Let_syntax in
+      let%map id = Expert.request_id_of_wire request_id
+      and view_generation = Expert.view_generation_of_wire view_generation
+      and caller_generation =
+        match caller_generation with
+        | None -> Ok None
+        | Some generation ->
+          Or_error.map (Expert.caller_of_wire generation) ~f:Option.some
+      and context = Expert.context_of_wire context in
+      { owner
+      ; id
+      ; view_generation
+      ; caller_generation
+      ; context
+      ; trigger = Expert.trigger_of_wire trigger
+      }
+    ;;
+  end
+
+  module Mode = struct
+    type t =
+      | Disabled
+      | Enabled of Value.Caller_generation.t option
+  end
+
+  let command t action =
+    request
+      t.app
+      (Assistance (Gpuio.Editor_document.Expert.handle_to_wire t.handle, action))
+      ~decode:(function
+        | Assistance Ack -> Ok ()
+        | _ -> Error Native_failure)
+  ;;
+
+  let configure document (mode : Mode.t) =
+    let mode : Expert.Wire.Mode.t =
+      match mode with
+      | Disabled -> Disabled
+      | Enabled caller -> Enabled (Option.map caller ~f:Expert.caller_to_wire)
+    in
+    command document (Configure mode)
+  ;;
+
+  let trigger document = command document Trigger
+  let trigger_at_pointer document = command document Trigger_at_pointer
+
+  let await document =
+    let wire_handle = Gpuio.Editor_document.Expert.handle_to_wire document.handle in
+    match App.Expert.await_editor_assistance document.app wire_handle with
+    | Failed error -> Error (Gpuio.Editor_document.Expert.error_of_wire error)
+    | Assistance (Observed observation) ->
+      Result.map_error (Request.of_wire document observation) ~f:(fun _ ->
+        Error.Native_failure)
+    | _ -> Error Native_failure
+  ;;
+
+  let with_request document (request : Request.t) ~f =
+    if same_document document request.owner
+    then
+      f
+        (Expert.view_generation_to_wire request.view_generation)
+        (Expert.request_id_to_wire request.id)
+    else Effect.return (Error Error.Stale_document)
+  ;;
+
+  let cancel document request =
+    with_request document request ~f:(fun generation id ->
+      command document (Cancel (generation, id)))
+  ;;
+
+  let resolve document request reply =
+    with_request document request ~f:(fun generation id ->
+      command document (Resolve (generation, id, Expert.reply_to_wire reply)))
+  ;;
+end
+
+module Anchor = struct
+  module Value = Gpuio.Editor_anchor
+  module Anchor_wire = Wire.Anchor
+
+  module Scope = struct
+    type t =
+      { owner : document
+      ; proof : Anchor_wire.Scope.t
+      }
+
+    let of_snapshot (snapshot : Snapshot.t) =
+      Option.map
+        (Gpuio.Editor_document.Expert.target_of_snapshot snapshot.value)
+        ~f:(fun target ->
+          { owner = snapshot.owner
+          ; proof = Placement (target.attachment, target.revision)
+          })
+    ;;
+
+    let of_assistance (request : Assistance.Request.t) =
+      let generation =
+        Gpuio.Editor_assistance.Expert.view_generation_to_wire request.view_generation
+      in
+      let revision = Gpuio.Editor_assistance.Context.revision request.context in
+      { owner = request.owner
+      ; proof = Assistance (generation, Input.Revision.to_int64 revision)
+      }
+    ;;
+  end
+
+  module Observation = struct
+    type t =
+      { owner : document
+      ; query : Anchor_wire.Query.t
+      ; raw : Anchor_wire.Observation.t
+      ; value : Value.t
+      }
+
+    let value t = t.value
+  end
+
+  let decode document query = function
+    | Wire.Response.Anchor (Observed raw) ->
+      (match Value.Expert.of_wire ~query raw with
+       | Ok value -> Ok { Observation.owner = document; query; raw; value }
+       | Error _ -> Error Error.Native_failure)
+    | Failed error -> Error (Gpuio.Editor_document.Expert.error_of_wire error)
+    | _ -> Error Native_failure
+  ;;
+
+  let read_target document ~(scope : Scope.t) target =
+    if not (same_document document scope.owner)
+    then Effect.return (Error Error.Stale_document)
+    else (
+      let query : Anchor_wire.Query.t = { scope = scope.proof; target } in
+      request
+        document.app
+        (Anchor (Gpuio.Editor_document.Expert.handle_to_wire document.handle, Read query))
+        ~decode:(decode document query))
+  ;;
+
+  let read document ~scope target =
+    read_target document ~scope (Value.Expert.target_to_wire target)
+  ;;
+
+  let await_change document ~(after : Observation.t) =
+    if not (same_document document after.owner)
+    then Error Error.Stale_document
+    else
+      App.Expert.await_editor_anchor
+        document.app
+        (Gpuio.Editor_document.Expert.handle_to_wire document.handle)
+        ~query:after.query
+        ~after:after.raw
+      |> decode document after.query
+  ;;
+end
+
+module Diagnostics = struct
+  module Value = Gpuio.Editor_diagnostic
+
+  module Detail = struct
+    type t =
+      { scope : Anchor.Scope.t
+      ; target : Wire.Anchor.Target.t
+      ; entry : Value.Entry.t
+      }
+
+    let entry t = t.entry
+    let read_anchor t = Anchor.read_target t.scope.owner ~scope:t.scope t.target
+  end
+
+  let replace document ~if_current batch =
+    Assistance.with_request document if_current ~f:(fun generation request_id ->
+      let entries = Value.Expert.batch_to_wire batch in
+      let open Effect.Let_syntax in
+      let%map result =
+        Assistance.command
+          document
+          (Publish_diagnostics (generation, request_id, entries))
+      in
+      Result.map result ~f:(fun () ->
+        let scope = Anchor.Scope.of_assistance if_current in
+        List.map2_exn (Value.Batch.entries batch) entries ~f:(fun entry wire ->
+          entry, wire)
+        |> List.mapi ~f:(fun index (entry, wire) ->
+          { Detail.scope; target = Diagnostic (request_id, index, wire.range); entry })))
+  ;;
+end
+
+module Completion = struct
+  module Value = Gpuio.Editor_completion
+
+  module Offer = struct
+    type t =
+      { owner : document
+      ; generation : int64
+      ; id : int64
+      }
+
+    let dismiss t = Assistance.command t.owner (Dismiss_completion (t.generation, t.id))
+  end
+
+  let present document ~if_current batch =
+    Assistance.with_request document if_current ~f:(fun generation id ->
+      let open Effect.Let_syntax in
+      let%map result =
+        Assistance.command
+          document
+          (Present_completion (generation, id, Value.Expert.to_wire batch))
+      in
+      Result.map result ~f:(fun () -> { Offer.owner = document; generation; id }))
+  ;;
+end
+
+module Information = struct
+  module Value = Gpuio.Editor_information
+
+  module Offer = struct
+    type t =
+      { owner : document
+      ; generation : int64
+      ; id : int64
+      }
+
+    let dismiss t = Assistance.command t.owner (Dismiss_information (t.generation, t.id))
+  end
+
+  let present document ~if_current ~anchor information =
+    let range =
+      match anchor with
+      | Gpuio.Editor_anchor.Target.Caret -> None
+      | Range range ->
+        Some
+          { Wire.Assistance.Range.start =
+              Int64.of_int (Gpuio.Editor_assistance.Range.byte_start range)
+          ; end_ = Int64.of_int (Gpuio.Editor_assistance.Range.byte_end range)
+          }
+    in
+    Assistance.with_request document if_current ~f:(fun generation id ->
+      let open Effect.Let_syntax in
+      let%map result =
+        Assistance.command
+          document
+          (Present_information (generation, id, range, Value.Expert.to_wire information))
+      in
+      Result.map result ~f:(fun () -> { Offer.owner = document; generation; id }))
+  ;;
+end
+
+let placement t ~(if_current : Snapshot.t) =
   if not (same_document t if_current.owner)
-  then Effect.return (Error Error.Stale_document)
+  then Error Error.Stale_document
   else (
     match Value.Expert.target_of_snapshot if_current.value with
-    | None -> Effect.return (Error Error.Stale_view)
-    | Some target -> request t.app (message target) ~decode)
+    | None -> Error Error.Stale_view
+    | Some target -> Ok target)
+;;
+
+let request_placement t ~if_current ~message ~decode =
+  match placement t ~if_current with
+  | Error error -> Effect.return (Error error)
+  | Ok target -> request t.app (message target) ~decode
 ;;
 
 let apply_edits t ~if_current ~edits ~selection =
@@ -138,17 +416,102 @@ let apply_edits t ~if_current ~edits ~selection =
     ~decode:(decode_snapshot t)
 ;;
 
-let navigate t ~if_current navigation ~selection =
-  request_placement
-    t
-    ~if_current
-    ~message:(fun target ->
-      Navigate
-        ( target
-        , Value.Expert.navigation_to_wire navigation
-        , Value.Expert.selection_to_wire selection ))
+let navigate_at t target navigation ~selection =
+  request
+    t.app
+    (Navigate
+       ( target
+       , Value.Expert.navigation_to_wire navigation
+       , Value.Expert.selection_to_wire selection ))
     ~decode:(decode_snapshot t)
 ;;
+
+let navigate t ~if_current navigation ~selection =
+  match placement t ~if_current with
+  | Error error -> Effect.return (Error error)
+  | Ok target -> navigate_at t target navigation ~selection
+;;
+
+module Navigation_intent = struct
+  module Navigation = Gpuio.Editor_navigation
+
+  type t =
+    { app : App.t
+    ; choice : Navigation.Choice.t
+    }
+
+  let choice t = t.choice
+
+  let receipt =
+    Gpuio.Editor_assistance.Reply.create ~text:"" ~ranges:[] |> Or_error.ok_exn
+  ;;
+
+  let admit document ~if_current choice =
+    if not (same_document document if_current.Assistance.Request.owner)
+    then Effect.return (Error Error.Stale_document)
+    else if
+      not
+        (Gpuio.Editor_assistance.Context.focused (Assistance.Request.context if_current))
+    then Effect.return (Error Error.View_hidden)
+    else
+      let open Effect.Let_syntax in
+      let%map settled = Assistance.resolve document if_current receipt in
+      Result.map settled ~f:(fun () -> { app = document.app; choice })
+  ;;
+
+  type intent = t
+
+  module Destination = struct
+    type t =
+      { document : document
+      ; target : Wire.Target.t
+      ; range : Gpuio.Editor_assistance.Range.t
+      }
+
+    type resolution =
+      | Missing
+      | Resolved of
+          { source : Navigation.Source_id.t
+          ; document : document
+          ; if_current : Snapshot.t
+          }
+
+    type unavailable =
+      | Missing_target
+      | Wrong_source
+      | Stale_document
+      | Stale_view
+    [@@deriving equal, sexp_of]
+
+    let bind (intent : intent) = function
+      | Missing -> Error Missing_target
+      | Resolved { source; document; if_current } ->
+        let location = Navigation.Choice.location intent.choice in
+        if not (Navigation.Source_id.equal source (Navigation.Location.source location))
+        then Error Wrong_source
+        else if
+          not
+            (phys_equal intent.app document.app && same_document document if_current.owner)
+        then Error Stale_document
+        else (
+          match Value.Expert.target_of_snapshot if_current.value with
+          | None -> Error Stale_view
+          | Some target ->
+            Ok { document; target; range = Navigation.Location.range location })
+    ;;
+
+    let navigate t navigation =
+      let module Range = Gpuio.Editor_assistance.Range in
+      let selection =
+        Input.Selection.create
+          ~anchor:(Range.byte_start t.range)
+          ~head:(Range.byte_end t.range)
+        |> Or_error.ok_exn
+      in
+      navigate_at t.document t.target navigation ~selection
+    ;;
+  end
+end
 
 let set_highlights t ~if_current ~layer ~spans =
   request_placement

@@ -38,10 +38,13 @@ fn initialize(cx: &mut App) {
         return;
     }
     let closed = cx.on_window_closed(|cx, _| {
-        if cx.windows().is_empty() {
+        // AppKit may still report the closing key window until its native close
+        // completes. The next activation updates menus for the surviving window.
+        let windows = cx.windows();
+        if windows.is_empty() {
             cx.set_menus(Vec::<gpui::Menu>::new());
             cx.global_mut::<Installed>().snapshot = None;
-        } else if let Some(window) = cx.active_window() {
+        } else if let Some(window) = cx.active_window().filter(|window| windows.contains(window)) {
             let _ = window.update(cx, |_, window, _| window.refresh());
         }
     });

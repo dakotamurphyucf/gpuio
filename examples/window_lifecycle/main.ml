@@ -219,7 +219,10 @@ let run_last_window () =
 ;;
 
 let () =
-  if Array.exists (Sys.get_argv ()) ~f:(String.equal "--last-window")
+  let has_flag flag = Array.exists (Sys.get_argv ()) ~f:(String.equal flag) in
+  if has_flag "--native-quit"
+  then Native_quit.run ()
+  else if has_flag "--last-window"
   then run_last_window ()
   else run_decisions ()
 ;;

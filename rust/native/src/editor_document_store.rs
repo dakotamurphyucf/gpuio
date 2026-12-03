@@ -100,6 +100,7 @@ struct Document {
     pending: Option<PendingSave>,
     last_sequence: i64,
     changes: Changes,
+    assistance: crate::editor_document_assistance::State,
 }
 
 impl Document {
@@ -212,7 +213,11 @@ impl Store {
             }
             Request::AwaitChanges(..) | Request::CancelChanges => return Err(Error::NativeFailure),
             // Source edits, navigation and highlighting execute on the exact live view.
-            Request::Edit(..) | Request::Navigate(..) | Request::SetHighlights(..) => {
+            Request::Edit(..)
+            | Request::Navigate(..)
+            | Request::SetHighlights(..)
+            | Request::Assistance(..)
+            | Request::Anchor(..) => {
                 return Err(Error::StaleView);
             }
         };
@@ -262,6 +267,7 @@ impl Store {
             pending: None,
             last_sequence: 0,
             changes: Changes::default(),
+            assistance: crate::editor_document_assistance::State::default(),
         };
         self.documents.insert(id.clone(), document);
         self.last_incarnation = incarnation;
@@ -294,10 +300,47 @@ impl Store {
         if let Placement::Detached(draft) = &document.placement {
             let seed = draft.clone();
             document.placement = Placement::Attached(attachment);
+            document.assistance.attach();
             Ok(seed)
         } else {
             Err(Error::Mounted)
         }
+    }
+
+    pub fn assistance(
+        &mut self,
+        handle: &Handle,
+        attachment: Attachment,
+    ) -> Result<&mut crate::editor_document_assistance::State, Error> {
+        let document = self.get_mut(handle)?;
+        if !matches!(document.placement, Placement::Attached(actual) if actual == attachment) {
+            return Err(Error::StaleView);
+        }
+        Ok(&mut document.assistance)
+    }
+
+    pub fn assistance_state(
+        &self,
+        handle: &Handle,
+        attachment: Attachment,
+    ) -> Result<&crate::editor_document_assistance::State, Error> {
+        let document = self.get(handle)?;
+        if !matches!(document.placement, Placement::Attached(actual) if actual == attachment) {
+            return Err(Error::StaleView);
+        }
+        Ok(&document.assistance)
+    }
+
+    pub fn attachment_generation(
+        &self,
+        handle: &Handle,
+        attachment: Attachment,
+    ) -> Result<i64, Error> {
+        let document = self.get(handle)?;
+        if !matches!(document.placement, Placement::Attached(actual) if actual == attachment) {
+            return Err(Error::StaleView);
+        }
+        Ok(document.assistance.view_generation())
     }
 
     pub fn await_changes(
@@ -339,7 +382,7 @@ impl Store {
         handle: &Handle,
         attachment: Attachment,
         committed: Draft,
-    ) -> Result<Option<ChangeResponse>, Error> {
+    ) -> Result<(Option<ChangeResponse>, Option<ChangeResponse>), Error> {
         let document = self.get_mut(handle)?;
         if !matches!(document.placement, Placement::Attached(current) if current == attachment) {
             return Err(Error::StaleView);
@@ -348,8 +391,9 @@ impl Store {
             return Err(Error::Composing);
         }
         let change = document.changes.observe(committed.revision);
+        let assistance = document.assistance.close(Error::StaleView);
         document.placement = Placement::Detached(committed);
-        Ok(change)
+        Ok((change, assistance))
     }
 
     pub fn read(&self, handle: &Handle, live: Option<Live<'_>>) -> Result<Snapshot, Error> {
@@ -619,7 +663,10 @@ mod tests {
         assert_eq!(store.cancel_changes(2), None);
         assert_eq!(store.await_changes(&handle, 1, 3), Ok(None));
         let detached = Draft::plain(1, attached.text);
-        assert_eq!(store.detach(&handle, attachment, detached), Ok(None));
+        assert_eq!(
+            store.detach(&handle, attachment, detached),
+            Ok((None, None))
+        );
         let snapshot = store.read(&handle, None).unwrap();
         assert_eq!(
             store.close(&snapshot.guard, ClosePolicy::Discard),

@@ -2,10 +2,10 @@
 
 [README](README.md) · [Source](main.ml) · [Window API](../../lib/eio/app.mli)
 
-This executable is a scripted lifecycle diagnostic, even without a `--self-test`
-flag. The default runs `run_decisions`; `--last-window` selects a shorter scenario.
-Its buttons exist for normal close requests, but the script drives its own window
-operations and decisions. Avoid interacting while it runs.
+The default mode runs `run_decisions`. The shorter `--last-window` scenario
+also drives its own window operations, so avoid interacting during those runs.
+The `--native-quit` mode waits for the macOS menu and confirmation actions
+described below.
 
 ## Static Bonsai content and application effects
 
@@ -50,7 +50,8 @@ or recycled native slot would not be a safe substitute for the original handle.
 The default runner uses `exit_on_last_window:false`, allowing application policy
 to control exit. It installs handlers on the surviving windows and calls
 `App.request_quit` twice. Each handler checks reason `Application_quit`; repeated
-requests coalesce. Opening a new window during pending quit is rejected.
+requests coalesce. Opening a new window during the window decision phase is
+rejected.
 
 One window answers `Keep_open`. Repeated subsequent denied attempts must not
 accumulate callbacks on the other window's still-pending decision. The script
@@ -80,9 +81,39 @@ _build/default/examples/window_lifecycle/main.exe
 _build/default/examples/window_lifecycle/main.exe --last-window
 ```
 
-Both modes require a graphical session/native backend and close their windows
+These two modes require a graphical session and close their windows
 programmatically. [Dune](dune) links the protocol library alongside GPUIO/Eio and
 enables Jane Street/Bonsai PPX. These diagnostics exercise decision ordering,
 command observations, cancellation, and shutdown. They do not generate real
 close-button/keyboard events, validate document persistence, or establish
 [Linux graphical acceptance](../../docs/platform-release-policy.md).
+
+## Native Quit on macOS
+
+The [native quit fixture](native_quit.ml) runs with
+`App.run ~exit_on_last_window:false` and an app-scoped worker.
+`App.set_quit_handler` opens a focused confirmation window and waits for the
+user's answer. Keep working returns `Keep_open` and dismisses the confirmation.
+Closing the confirmation with the native window button also keeps the
+application running. The window scope's teardown settles an otherwise
+unanswered decision once. Quit application returns `Allow`. The confirmation's
+window policy then sees
+`Application_quit` and allows shutdown. The fixture checks that the app scope
+cancels and the worker finalizes exactly once.
+
+Run the [AX driver](../../scripts/test_macos_app_quit.py) in a macOS graphical
+session with Accessibility access and the desktop available for the fixture.
+
+```sh
+python3 -B scripts/test_macos_app_quit.py _build/default/examples/window_lifecycle/main.exe
+```
+
+The driver creates and reaps its own uniquely named app bundle. It selects the
+workspace's AppKit application menu item, which calls `App.request_quit`,
+and denies that attempt. It closes the remaining workspace, checks there are
+zero windows, then selects the owned Dock item's system Quit twice. Dock Quit
+goes through the AppKit termination delegate. The driver closes the first
+Dock confirmation with its native close button. It checks that work continues
+after dismissal, a fresh Dock Quit opens a focused confirmation, and explicit
+approval exits normally. These paths passed on macOS 14.5 arm64. The AX workflow
+covers macOS only.

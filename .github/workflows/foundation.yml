@@ -296,13 +296,15 @@ jobs:
       - name: Independent default-backend starter consumer
         id: starter-consumer
         run: python3 scripts/test_extension_consumer.py --cleanup --example getting_started 2>&1 | tee .cache/ci/starter-consumer.log
-      - name: Independent multi-file editor consumer
+      - name: Independent retained editor consumers
         id: multi-file-editor-consumer
         timeout-minutes: 5
         run: |
           extra=()
           if [ "$RUNNER_OS" = macOS ]; then extra+=(--run); fi
-          python3 scripts/test_extension_consumer.py --cleanup --example multi_file_editor "${extra[@]}" 2>&1 | tee .cache/ci/multi-file-editor-consumer.log
+          python3 scripts/test_extension_consumer.py --cleanup \
+            --example multi_file_editor --example text_input "${extra[@]}" \
+            2>&1 | tee .cache/ci/multi-file-editor-consumer.log
       - name: Independent native extension consumer
         id: extension-consumer
         run: python3 scripts/test_extension_consumer.py --cleanup 2>&1 | tee .cache/ci/extension-consumer.log
@@ -901,7 +903,8 @@ jobs:
           python3 -c 'import subprocess; subprocess.run(["./scripts/gpuio", "exec", "cargo", "test", "--locked", "-p", "gpuio-native", "--features", "native-tests", "--test", "native_editor"], check=True, timeout=90)' 2>&1 | tee .cache/ci/macos-editor-native.log
           python3 -c 'import subprocess; subprocess.run(["_build/default/examples/text_input/main.exe", "--self-test"], check=True, timeout=90)' 2>&1 | tee .cache/ci/macos-editor-public.log
           python3 -c 'import subprocess; subprocess.run(["./scripts/gpuio", "exec", "cargo", "test", "--locked", "-p", "gpuio-native", "--features", "native-image-tests", "--test", "native_editor", "--", "--retained-background"], check=True, timeout=90)' 2>&1 | tee .cache/ci/macos-retained-editor-native.log
-          python3 -c 'import subprocess; subprocess.run(["_build/default/examples/text_input/main.exe", "--retained-document-self-test"], check=True, timeout=90)' 2>&1 | tee .cache/ci/macos-retained-editor-public.log
+          # A duplicate native close must not unwind an error against the retired GPUI window.
+          RUST_BACKTRACE=1 RUST_LIB_BACKTRACE=1 python3 -c 'import subprocess; subprocess.run(["_build/default/examples/text_input/main.exe", "--retained-document-self-test"], check=True, timeout=90)' 2>&1 | tee .cache/ci/macos-retained-editor-public.log
       - name: macOS native smoke
         if: runner.os == 'macOS' && !cancelled() && steps.native-ui-build.outcome == 'success' && steps.extension-consumer.outcome == 'success'
         run: |

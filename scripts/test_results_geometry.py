@@ -10,8 +10,9 @@ from test_tree_outline import Point
 
 
 class Fixture(results.Results):
-    def __init__(self, samples):
+    def __init__(self, samples, *, role='AXColumnHeader'):
         self.samples = samples
+        self.role = role
         self.sample = -1
         self.refs = Counter()
         self.now = 0.
@@ -28,7 +29,18 @@ class Fixture(results.Results):
     def find(self, *_args, **_kwargs):
         self.sample += 1
         self.current = self.samples[min(self.sample, len(self.samples) - 1)]
+        if self.current == 'absent-table':
+            return None
         return self.retain(('root', self.sample))
+
+    def wait_find(self, *args, **kwargs):
+        deadline = self.now + 5
+        while self.now < deadline:
+            node = self.find(*args, **kwargs)
+            if node:
+                return node
+            self.sleep(.03)
+        raise RuntimeError('Missing AX node')
 
     def children(self, node):
         if node[0] == 'root' and self.current != 'absent':
@@ -46,7 +58,8 @@ class Fixture(results.Results):
         return None
 
     def attr(self, node, name):
-        assert node[0] == 'header', 'data cell was mistaken for header'
+        expected = 'root' if self.role == 'AXTable' else 'header'
+        assert node[0] == expected, ('wrong geometry node', expected, node)
         if self.current == name:
             return None
         return self.retain((name, self.sample))
@@ -75,7 +88,8 @@ class Fixture(results.Results):
     def bounds_for_test(self):
         with patch.object(results.time, 'monotonic', lambda: self.now), \
                 patch.object(results.time, 'sleep', self.sleep):
-            return self.bounds('RESULT', 'AXColumnHeader')
+            label = 'Run results' if self.role == 'AXTable' else 'RESULT'
+            return self.bounds(label, self.role)
 
 
 class GeometryTests(unittest.TestCase):
@@ -88,6 +102,22 @@ class GeometryTests(unittest.TestCase):
         position, size = fixture.bounds_for_test()
         self.assertEqual((position.x, position.y, size.x, size.y), (10., 20., 126., 33.))
         self.assertGreaterEqual(fixture.sample, 10)
+        self.assert_released(fixture)
+
+    def test_table_waits_for_geometry_after_navigation(self):
+        fixture = Fixture(['absent-table', 'AXPosition', 'AXSize', 'moving', 'ready'],
+                          role='AXTable')
+        position, size = fixture.bounds_for_test()
+        self.assertEqual((position.x, position.y, size.x, size.y), (10., 20., 126., 33.))
+        self.assertGreaterEqual(fixture.sample, 8)
+        self.assert_released(fixture)
+
+    def test_table_position_that_never_arrives_fails_within_deadline(self):
+        fixture = Fixture(['AXPosition'], role='AXTable')
+        with self.assertRaisesRegex(RuntimeError, 'Missing AXPosition'):
+            fixture.bounds_for_test()
+        self.assertGreaterEqual(fixture.now, 5.)
+        self.assertLess(fixture.now, 5.04)
         self.assert_released(fixture)
 
     def test_valid_but_moving_geometry_is_not_ready(self):

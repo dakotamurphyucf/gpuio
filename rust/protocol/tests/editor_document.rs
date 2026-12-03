@@ -441,3 +441,406 @@ fn highlight_requests_are_bounded_and_validate_wire_fields() {
     encoded[layer] = 2;
     assert_eq!(decode(&encoded), Err(DecodeError::Malformed));
 }
+
+#[test]
+fn assistance_matches_ocaml_and_checks_bounds_before_dispatch() {
+    use assistance::{Mode, Range, Reply, Request as Command};
+    use gpuio_protocol::editor_assistance as assistance;
+    let handle = Handle {
+        id: "doc".into(),
+        incarnation: 2,
+    };
+    let message = |action| Message::EditorDocument(3, Request::Assistance(handle.clone(), action));
+    let reply = Reply {
+        text: "λ".into(),
+        ranges: vec![Range { start: 3, end: 5 }],
+    };
+    let valid = message(Command::Resolve(2, 9, reply.clone()));
+    assert_eq!(
+        bytes(&valid),
+        b"\x18\x03\x0b\x03doc\x02\x05\x02\x09\x02\xce\xbb\x01\x03\x05"
+    );
+    assert_eq!(decode(&bytes(&valid)), Ok(valid));
+    let event = Event::EditorDocumentResponse(
+        3,
+        Response::Assistance(assistance::Response::Observed(assistance::Observation {
+            request_id: 9,
+            view_generation: 2,
+            caller_generation: Some(6),
+            context: assistance::Context {
+                revision: 7,
+                selection: EditorSelection { anchor: 3, head: 1 },
+                composition: None,
+                focused: true,
+                available: true,
+            },
+            trigger: assistance::Trigger::SelectionChanged,
+        })),
+    );
+    assert_eq!(
+        bytes(&vec![event]),
+        b"\x01\x52\x03\x0b\x01\x09\x02\x01\x06\x07\x03\x01\x00\x01\x01\x02"
+    );
+    for invalid in [
+        message(Command::Configure(Mode::Enabled(Some(-1)))),
+        message(Command::Cancel(0, 9)),
+        message(Command::Resolve(2, 0, reply.clone())),
+        message(Command::Resolve(
+            2,
+            9,
+            Reply {
+                text: "\0".into(),
+                ranges: vec![],
+            },
+        )),
+        message(Command::Resolve(
+            2,
+            9,
+            Reply {
+                text: String::new(),
+                ranges: vec![Range { start: 3, end: 2 }],
+            },
+        )),
+    ] {
+        assert_eq!(decode(&bytes(&invalid)), Err(DecodeError::Malformed));
+    }
+    for too_large in [
+        Reply {
+            text: "x".repeat(assistance::MAX_REPLY_BYTES + 1),
+            ranges: vec![],
+        },
+        Reply {
+            text: String::new(),
+            ranges: vec![Range { start: 0, end: 1 }; assistance::MAX_REPLY_RANGES + 1],
+        },
+    ] {
+        assert_eq!(
+            decode(&bytes(&message(Command::Resolve(2, 9, too_large)))),
+            Err(DecodeError::LimitExceeded)
+        );
+    }
+}
+
+#[test]
+fn visible_anchor_frames_are_bounded_and_match_ocaml() {
+    use gpuio_protocol::{
+        editor_anchor::{
+            self as anchor, Observation, Query, Request as Command, Scope, Unavailable,
+        },
+        editor_assistance::Range,
+        editor_geometry::Snapshot,
+    };
+    let handle = Handle {
+        id: "doc".into(),
+        incarnation: 2,
+    };
+    let message = |action| Message::EditorDocument(3, Request::Anchor(handle.clone(), action));
+    let caret = Query {
+        scope: Scope::Assistance(2, 7),
+        target: anchor::Target::Caret,
+    };
+    let request = message(Command::Read(caret));
+    assert_eq!(
+        bytes(&request),
+        b"\x18\x03\x0c\x03doc\x02\x00\x01\x02\x07\x00"
+    );
+    assert_eq!(decode(&bytes(&request)), Ok(request));
+    let range = Query {
+        target: anchor::Target::Range(Range { start: 3, end: 5 }),
+        ..caret
+    };
+    let await_clip = message(Command::AwaitChange(
+        range,
+        Observation::Unavailable(Unavailable::Clipped),
+    ));
+    assert_eq!(
+        bytes(&await_clip),
+        b"\x18\x03\x0c\x03doc\x02\x01\x01\x02\x07\x01\x03\x05\x01\x05"
+    );
+    assert_eq!(decode(&bytes(&await_clip)), Ok(await_clip));
+
+    let offset = Range { start: 3, end: 3 };
+    let geometry = Snapshot {
+        revision: 7,
+        x: 12.,
+        y: 36.,
+        width: 0.,
+        height: 16.,
+    };
+    let visible = Observation::Visible(offset, geometry);
+    let event =
+        Event::EditorDocumentResponse(3, Response::Anchor(anchor::Response::Observed(visible)));
+    let mut expected = b"\x01\x52\x03\x0c\x00\x00\x03\x03\x07".to_vec();
+    for number in [12., 36., 0., 16.] as [f64; 4] {
+        expected.extend_from_slice(&number.to_le_bytes());
+    }
+    assert_eq!(bytes(&vec![event]), expected);
+    for invalid in [
+        message(Command::Read(Query {
+            scope: Scope::Assistance(0, 7),
+            ..caret
+        })),
+        message(Command::Read(Query {
+            target: anchor::Target::Range(Range { start: 4, end: 3 }),
+            ..caret
+        })),
+        message(Command::AwaitChange(range, visible)),
+        message(Command::AwaitChange(
+            caret,
+            Observation::Visible(
+                offset,
+                Snapshot {
+                    height: f64::NAN,
+                    ..geometry
+                },
+            ),
+        )),
+        message(Command::AwaitChange(
+            caret,
+            Observation::Visible(
+                offset,
+                Snapshot {
+                    width: 4.,
+                    ..geometry
+                },
+            ),
+        )),
+        message(Command::AwaitChange(
+            caret,
+            Observation::Visible(
+                offset,
+                Snapshot {
+                    revision: 8,
+                    ..geometry
+                },
+            ),
+        )),
+    ] {
+        assert_eq!(decode(&bytes(&invalid)), Err(DecodeError::Malformed));
+    }
+}
+
+#[test]
+fn bounded_diagnostic_batch_and_exact_detail_match_ocaml() {
+    use gpuio_protocol::{
+        editor_anchor::{self as anchor, Query, Scope, Target},
+        editor_assistance::{self as assistance, Range},
+        editor_diagnostic::{Entry, MAX_ENTRIES, MAX_MESSAGE_BYTES, Severity},
+    };
+    let handle = Handle {
+        id: "doc".into(),
+        incarnation: 2,
+    };
+    let publish = |entries| {
+        Message::EditorDocument(
+            3,
+            Request::Assistance(
+                handle.clone(),
+                assistance::Request::PublishDiagnostics(2, 9, entries),
+            ),
+        )
+    };
+    let entry = Entry {
+        severity: Severity::Error,
+        range: Range { start: 3, end: 3 },
+        message: "λ".into(),
+    };
+    let request = publish(vec![entry.clone()]);
+    assert_eq!(
+        bytes(&request),
+        b"\x18\x03\x0b\x03doc\x02\x06\x02\x09\x01\x03\x03\x03\x02\xce\xbb"
+    );
+    assert_eq!(decode(&bytes(&request)), Ok(request));
+    let clear = publish(vec![]);
+    assert_eq!(decode(&bytes(&clear)), Ok(clear));
+    let detail = |index| {
+        Message::EditorDocument(
+            3,
+            Request::Anchor(
+                handle.clone(),
+                anchor::Request::Read(Query {
+                    scope: Scope::Assistance(2, 7),
+                    target: Target::Diagnostic(9, index, entry.range),
+                }),
+            ),
+        )
+    };
+    let exact = detail(0);
+    assert_eq!(
+        bytes(&exact),
+        b"\x18\x03\x0c\x03doc\x02\x00\x01\x02\x07\x02\x09\x00\x03\x03"
+    );
+    assert_eq!(decode(&bytes(&exact)), Ok(exact));
+    assert_eq!(decode(&bytes(&detail(256))), Err(DecodeError::Malformed));
+    let dense = Entry {
+        message: "x".repeat(MAX_MESSAGE_BYTES),
+        ..entry.clone()
+    };
+    for oversized in [
+        publish(vec![entry.clone(); MAX_ENTRIES + 1]),
+        publish(vec![dense.clone(); 33]),
+        publish(vec![Entry {
+            message: "x".repeat(MAX_MESSAGE_BYTES + 1),
+            ..entry.clone()
+        }]),
+    ] {
+        assert_eq!(decode(&bytes(&oversized)), Err(DecodeError::LimitExceeded));
+    }
+    for message in ["", "bad\0message"] {
+        let invalid = Entry {
+            message: message.into(),
+            ..entry.clone()
+        };
+        assert_eq!(
+            decode(&bytes(&publish(vec![invalid]))),
+            Err(DecodeError::Malformed)
+        );
+    }
+}
+
+#[test]
+fn bounded_completion_and_its_exact_dismissal_match_ocaml() {
+    use gpuio_protocol::{
+        editor_assistance::Request as Assistance,
+        editor_completion::{Candidate, MAX_CANDIDATES, MAX_LABEL_BYTES, MAX_REPLACEMENT_BYTES},
+    };
+    let handle = Handle {
+        id: "doc".into(),
+        incarnation: 2,
+    };
+    let send = |request| Message::EditorDocument(3, Request::Assistance(handle.clone(), request));
+    let publish = |candidates| send(Assistance::PresentCompletion(2, 9, candidates));
+    let candidate = Candidate {
+        label: "λ".into(),
+        edit: Edit {
+            start: 3,
+            end: 4,
+            replacement: "é".into(),
+        },
+        selection: EditorSelection { anchor: 5, head: 3 },
+    };
+    let present = publish(vec![candidate.clone()]);
+    assert_eq!(
+        bytes(&present),
+        b"\x18\x03\x0b\x03doc\x02\x07\x02\x09\x01\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03"
+    );
+    assert_eq!(decode(&bytes(&present)), Ok(present));
+    let dismiss = send(Assistance::DismissCompletion(2, 9));
+    assert_eq!(bytes(&dismiss), b"\x18\x03\x0b\x03doc\x02\x08\x02\x09");
+    assert_eq!(decode(&bytes(&dismiss)), Ok(dismiss));
+    let dense = Candidate {
+        edit: Edit {
+            replacement: "x".repeat(MAX_REPLACEMENT_BYTES),
+            ..candidate.edit.clone()
+        },
+        ..candidate.clone()
+    };
+    for oversized in [
+        publish(vec![candidate.clone(); MAX_CANDIDATES + 1]),
+        publish(vec![dense; 4]),
+        publish(vec![Candidate {
+            label: "x".repeat(MAX_LABEL_BYTES + 1),
+            ..candidate.clone()
+        }]),
+        publish(vec![Candidate {
+            edit: Edit {
+                replacement: "x".repeat(MAX_REPLACEMENT_BYTES + 1),
+                ..candidate.edit.clone()
+            },
+            ..candidate.clone()
+        }]),
+    ] {
+        assert_eq!(decode(&bytes(&oversized)), Err(DecodeError::LimitExceeded));
+    }
+    for invalid in [
+        publish(vec![]),
+        publish(vec![Candidate {
+            label: "x\ny".into(),
+            ..candidate.clone()
+        }]),
+        publish(vec![Candidate {
+            label: String::new(),
+            ..candidate.clone()
+        }]),
+        publish(vec![Candidate {
+            edit: Edit {
+                replacement: "a\0b".into(),
+                ..candidate.edit.clone()
+            },
+            ..candidate.clone()
+        }]),
+        send(Assistance::DismissCompletion(0, 9)),
+    ] {
+        assert_eq!(decode(&bytes(&invalid)), Err(DecodeError::Malformed));
+    }
+}
+
+#[test]
+fn bounded_information_labels_indices_and_pointer_trigger_match_ocaml() {
+    use gpuio_protocol::{
+        editor_assistance::{Range, Request as Assistance},
+        editor_information::{
+            Content, MAX_DOCUMENTATION_BYTES, MAX_HOVER_BYTES, Parameter, Signature, Signatures,
+        },
+    };
+    let handle = Handle {
+        id: "doc".into(),
+        incarnation: 2,
+    };
+    let send = |request| Message::EditorDocument(3, Request::Assistance(handle.clone(), request));
+    let present = |content| {
+        send(Assistance::PresentInformation(
+            2,
+            9,
+            Some(Range { start: 3, end: 4 }),
+            content,
+        ))
+    };
+    let hover = present(Content::Hover("λ".into()));
+    assert_eq!(
+        bytes(&hover),
+        b"\x18\x03\x0b\x03doc\x02\x09\x02\x09\x01\x03\x04\x00\x02\xce\xbb"
+    );
+    assert_eq!(decode(&bytes(&hover)), Ok(hover));
+    let pointer = send(Assistance::TriggerAtPointer);
+    assert_eq!(bytes(&pointer), b"\x18\x03\x0b\x03doc\x02\x0b");
+    assert_eq!(decode(&bytes(&pointer)), Ok(pointer));
+    let signature = Signature {
+        label: "x(é)".into(),
+        parameters: vec![Parameter { start: 2, end: 4 }],
+        documentation: Some("The exact source parameter.".into()),
+    };
+    let help = |signatures, active_signature, active_parameter| {
+        present(Content::SignatureHelp(Signatures {
+            signatures,
+            active_signature,
+            active_parameter,
+        }))
+    };
+    let valid = help(vec![signature.clone()], 0, Some(0));
+    assert_eq!(decode(&bytes(&valid)), Ok(valid));
+    let dense = Signature {
+        documentation: Some("d".repeat(MAX_DOCUMENTATION_BYTES)),
+        ..signature.clone()
+    };
+    for message in [
+        help(vec![dense; 8], 0, Some(0)),
+        help(vec![signature.clone(); 9], 0, Some(0)),
+        present(Content::Hover("h".repeat(MAX_HOVER_BYTES + 1))),
+    ] {
+        assert_eq!(decode(&bytes(&message)), Err(DecodeError::LimitExceeded));
+    }
+    let split = Signature {
+        parameters: vec![Parameter { start: 2, end: 3 }],
+        ..signature.clone()
+    };
+    for message in [
+        help(vec![signature.clone()], -1, Some(0)),
+        help(vec![signature.clone()], 0, Some(1)),
+        help(vec![split], 0, Some(0)),
+        help(vec![], 0, None),
+        present(Content::Hover("invalid\0text".into())),
+    ] {
+        assert_eq!(decode(&bytes(&message)), Err(DecodeError::Malformed));
+    }
+}

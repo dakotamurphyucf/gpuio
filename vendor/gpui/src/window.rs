@@ -619,6 +619,15 @@ impl FocusHandle {
         self.id.within_focused(window, cx)
     }
 
+    /// Whether this focus owner is present in the most recently rendered frame.
+    pub fn is_rendered(&self, window: &Window) -> bool {
+        window
+            .rendered_frame
+            .dispatch_tree
+            .focusable_node_id(self.id)
+            .is_some()
+    }
+
     /// Obtains whether this handle contains the given handle in the most recently rendered frame.
     pub fn contains(&self, other: &Self, window: &Window) -> bool {
         self.id.contains(other.id, window)
@@ -1683,13 +1692,8 @@ impl Window {
 
         platform_window.on_close(Box::new({
             let window_id = handle.window_id();
-            let mut cx = cx.to_async();
-            move || {
-                let _ = handle.update(&mut cx, |_, window, _| window.remove_window());
-                let _ = cx.update(|cx| {
-                    SystemWindowTabController::remove_tab(cx, window_id);
-                });
-            }
+            let cx = cx.to_async();
+            move || cx.platform_window_closed(window_id)
         }));
         platform_window.on_request_frame(Box::new({
             let mut cx = cx.to_async();
@@ -2706,6 +2710,12 @@ impl Window {
     #[cfg(any(test, feature = "test-support"))]
     pub fn painted_quads(&self) -> Vec<Quad> {
         self.rendered_frame.scene.quads.clone()
+    }
+
+    /// Returns underlines submitted by the most recently painted frame for scene tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_underlines(&self) -> Vec<crate::Underline> {
+        self.rendered_frame.scene.underlines.clone()
     }
 
     /// Returns retained monochrome sprites for scene-level tests. This observes

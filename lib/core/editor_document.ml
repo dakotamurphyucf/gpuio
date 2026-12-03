@@ -264,6 +264,7 @@ module Expert = struct
     }
   ;;
 
+  let edit_to_wire (edit : Edit.t) = edit
   let edits_to_wire (edits : Edit_batch.t) = edits
 
   let selection_to_wire selection =

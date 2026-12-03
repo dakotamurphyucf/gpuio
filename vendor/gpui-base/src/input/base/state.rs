@@ -5,7 +5,7 @@
 use gpui::TextAlign;
 use gpui::{
     Action, App, AppContext, Bounds, ClipboardItem, Context, Edges, Entity, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
+    EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
     Render, ScrollHandle, ScrollWheelEvent, SharedString, Styled as _, Subscription,
     UTF16Selection, Window, actions, div, point, prelude::FluentBuilder as _, px,
@@ -29,6 +29,7 @@ use super::{
     kind::InputModeKind,
     mask_pattern::normalize_number_input,
     mode::LayoutMode,
+    source_diagnostics::SourceDiagnostics,
     source_highlights::{self, SourceHighlights},
     undo_manager::{EditIntent, UndoManager},
 };
@@ -376,6 +377,15 @@ impl ColumnarPoint {
     }
 }
 
+/// Why a retained range cannot currently anchor a screen surface.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BridgeAnchorUnavailable {
+    /// No complete layout for this text and current viewport.
+    Unpainted,
+    /// One or more endpoints or fragments are outside the clip.
+    Clipped,
+}
+
 /// The shared text-editing engine behind [`crate::input::InputState`],
 /// [`crate::input::TextareaState`] and [`crate::input::EditorState`].
 ///
@@ -395,6 +405,7 @@ pub struct InputBaseState<M: InputModeKind> {
     // GPUIO bridge: native edit identity is independent of observed text equality.
     bridge_revision: i64,
     bridge_highlights: Option<Box<SourceHighlights>>,
+    bridge_diagnostics: Option<Box<SourceDiagnostics>>,
     bridge_max_bytes: Option<usize>,
     bridge_single_selection: bool,
     bridge_report_unmark: bool,
@@ -471,6 +482,8 @@ pub struct InputBaseState<M: InputModeKind> {
     /// is rebuilt at the top of every render, which is what keeps it current
     /// when the palette changes after the state was built.
     pub(super) editor_style: InputEditorStyle,
+    pub(super) source_gutter_background: Option<Hsla>,
+    pub(super) source_gutter_foreground: Option<Hsla>,
     pub(super) line_number_offset: usize,
     /// What a consumer projected, kept verbatim so that resolution never
     /// consumes its own output: resolving in place would fill the unset
@@ -776,6 +789,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             text: "".into(),
             bridge_revision: 0,
             bridge_highlights: None,
+            bridge_diagnostics: None,
             bridge_max_bytes: None,
             bridge_single_selection: false,
             bridge_report_unmark: false,
@@ -833,6 +847,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             mask_pattern: MaskPattern::default(),
             mask_pattern_set: false,
             editor_style: InputEditorStyle::default(),
+            source_gutter_background: None,
+            source_gutter_foreground: None,
             line_number_offset: 0,
             projected_editor_style: InputEditorStyle::default(),
             diagnostic_popover: None,
@@ -1317,6 +1333,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     fn set_bridge_revision(&mut self, revision: i64) {
         self.bridge_revision = revision;
         self.bridge_highlights = None;
+        self.bridge_diagnostics = None;
     }
 
     fn advance_bridge_revision(&mut self) {
@@ -1325,6 +1342,31 @@ impl<M: InputModeKind> InputBaseState<M> {
                 .checked_add(1)
                 .expect("editor revision exhausted"),
         );
+    }
+
+    pub(super) fn source_diagnostics(&self) -> Option<&SourceDiagnostics> {
+        self.bridge_diagnostics.as_deref().filter(|diagnostics| {
+            diagnostics.revision == self.bridge_revision
+                && self.ime_marked_range.is_none()
+                && !self.masked
+        })
+    }
+
+    /// Match a public diagnostic detail against its exact retained batch member.
+    #[doc(hidden)]
+    pub fn source_diagnostic_matches(
+        &self,
+        request: i64,
+        index: usize,
+        range: &Range<usize>,
+    ) -> bool {
+        self.bridge_diagnostics.as_ref().is_some_and(|diagnostics| {
+            diagnostics.revision == self.bridge_revision
+                && diagnostics.request == request
+                && diagnostics
+                    .entry(index)
+                    .is_some_and(|entry| &entry.range == range)
+        })
     }
 
     pub(super) fn source_highlights(&self) -> Option<&SourceHighlights> {
@@ -4006,6 +4048,65 @@ impl<M: InputModeKind> InputBaseState<M> {
         let range_utf16 = self.range_to_utf16(&self.selected_range());
         let range = self.range_from_utf16(&range_utf16);
         self.text.slice(range)
+    }
+
+    /// Rejects ranges outside the original source or splitting a scalar or CRLF.
+    pub fn bridge_valid_source_range(&self, range: &Range<usize>) -> bool {
+        use super::source_highlights::is_source_boundary;
+        range.start <= range.end
+            && range.end <= self.text.len()
+            && is_source_boundary(&self.text, range.start)
+            && is_source_boundary(&self.text, range.end)
+    }
+
+    /// Maps a pointer on the completed source paint to an original byte offset.
+    /// A pointer in the gutter, clipped area or beyond the painted glyphs is outside.
+    pub fn bridge_pointer_byte(&self, position: Point<Pixels>, window: &Window) -> Option<usize> {
+        let layout = self.last_layout.as_ref()?;
+        let bounds = self.last_bounds.as_ref()?;
+        if self.bridge_composition().is_some()
+            || !layout.anchor_clip?.contains(&position)
+            || position.x < bounds.left() + layout.line_number_width
+        {
+            return None;
+        }
+        let (offset, _) = self.index_for_mouse_position(position);
+        let caret = self.bridge_anchor_bounds(&(offset..offset), window).ok()?;
+        let slop = layout.line_height;
+        (position.y >= caret.top()
+            && position.y <= caret.bottom()
+            && (position.x - caret.left()).abs() <= slop
+            && self.bridge_valid_source_range(&(offset..offset)))
+        .then_some(offset)
+    }
+
+    /// Bounds for a source range wholly visible in the current editor paint.
+    pub fn bridge_anchor_bounds(
+        &self,
+        range: &Range<usize>,
+        window: &Window,
+    ) -> Result<Bounds<Pixels>, BridgeAnchorUnavailable> {
+        use BridgeAnchorUnavailable::{Clipped, Unpainted};
+        let layout = self.last_layout.as_ref().ok_or(Unpainted)?;
+        if self.masked
+            || layout.source_revision != self.bridge_revision
+            || !self.focus_handle.is_rendered(window)
+            || layout.anchor_window_viewport != window.viewport_size()
+            || self.deferred_scroll_offset.is_some()
+            || self.scroll_offset() != self.last_layout_scroll_offset
+        {
+            return Err(Unpainted);
+        }
+        let clip = layout.anchor_clip.ok_or(Clipped)?;
+        let bounds = self.range_to_bounds(range).ok_or(Clipped)?;
+        (bounds.left() >= clip.left()
+            && bounds.left() < clip.right()
+            && bounds.right() <= clip.right()
+            && bounds.top() >= clip.top()
+            && bounds.bottom() <= clip.bottom()
+            && bounds.size.height > px(0.0))
+        .then_some(bounds)
+        .ok_or(Clipped)
     }
 
     /// Union of rendered glyph spans and endpoint carets for a UTF-8 source range.
@@ -10044,6 +10145,49 @@ impl InputBaseState<crate::input::EditorMode> {
             self.bridge_highlights = None;
         }
         Ok(())
+    }
+
+    /// Project the resolved appearance of the retained editor onto its gutter.
+    #[doc(hidden)]
+    pub fn set_source_gutter_colors(
+        &mut self,
+        background: Option<Hsla>,
+        foreground: Option<Hsla>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.source_gutter_background != background
+            || self.source_gutter_foreground != foreground
+        {
+            self.source_gutter_background = background;
+            self.source_gutter_foreground = foreground;
+            cx.notify();
+        }
+    }
+
+    /// Set a native diagnostic layer already validated against the current source.
+    #[doc(hidden)]
+    pub fn set_source_diagnostics(
+        &mut self,
+        request: i64,
+        entries: Vec<super::SourceDiagnosticSpan>,
+        cx: &mut Context<Self>,
+    ) {
+        debug_assert!(
+            entries
+                .iter()
+                .all(|entry| self.bridge_valid_source_range(&entry.range))
+        );
+        if entries.is_empty() && self.bridge_diagnostics.is_none() {
+            return;
+        }
+        self.bridge_diagnostics = (!entries.is_empty()).then(|| {
+            Box::new(SourceDiagnostics::new(
+                self.bridge_revision,
+                request,
+                entries,
+            ))
+        });
+        cx.notify();
     }
 
     /// Create a source-code editor state.

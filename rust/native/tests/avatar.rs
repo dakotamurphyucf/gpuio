@@ -211,7 +211,7 @@ fn rich_fallback_negotiation_has_an_independent_bit() {
     Message::Hello(VERSION, CAP_AVATAR_FALLBACK)
         .binprot_write(&mut bytes)
         .unwrap();
-    assert_eq!(bytes, [0, 7, 252, 0, 0, 0, 0, 0, 0, 0, 1]);
+    assert_eq!(bytes, [0, 8, 252, 0, 0, 0, 0, 0, 0, 0, 1]);
 }
 
 #[test]

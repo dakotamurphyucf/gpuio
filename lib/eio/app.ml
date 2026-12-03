@@ -96,6 +96,11 @@ type phase =
   | Closing
   | Closed
 
+type quit_phase =
+  | No_quit
+  | Awaiting_application of int64
+  | Awaiting_windows of int64
+
 type t =
   { guard : Guard.t
   ; document_defaults : unit Bonsai.Effect.t Gpuio.Document.Defaults.t
@@ -121,7 +126,8 @@ type t =
   ; mutable dialogs : dialog_request Int64.Map.t
   ; mutable window_requests : window_request Int64.Map.t
   ; mutable window_capabilities : Native_window.Capabilities.t option
-  ; mutable quit_pending : int64 option
+  ; mutable quit_phase : quit_phase
+  ; mutable on_quit : (unit -> Native_window.Close_decision.t Bonsai.Effect.t) option
   ; mutable on_reopen : unit -> unit Bonsai.Effect.t
   ; asset_registry : Asset_registry.t
   ; document_registry : Document_registry.t
@@ -313,26 +319,44 @@ module Expert = struct
   let editor_document t request =
     Bonsai.Effect.Expert.of_fun ~f:(fun ~callback ->
       match request with
-      | Wire.Editor_document.Request.Await_changes _ | Cancel_changes ->
+      | Wire.Editor_document.Request.Await_changes _ | Cancel_changes
+      | Assistance (_, (Await | Cancel_wait))
+      | Anchor (_, (Await_change _ | Cancel_wait)) ->
         callback (Wire.Editor_document.Response.Failed Native_failure)
       | _ -> ignore (request_editor_document t request ~complete:callback : int64 option))
   ;;
 
-  let await_editor_document_change t document ~after =
+  let await_editor_document t ~request ~cancel =
     Eio.Fiber.check ();
     let response, resolver = Eio.Promise.create () in
-    let id =
-      request_editor_document
-        t
-        (Await_changes (document, after))
-        ~complete:(Eio.Promise.resolve resolver)
-    in
+    let id = request_editor_document t request ~complete:(Eio.Promise.resolve resolver) in
     Exn.protect
       ~f:(fun () -> Eio.Promise.await response)
       ~finally:(fun () ->
         Option.iter id ~f:(fun id ->
           if Map.mem t.editor_documents id && not t.stopping
-          then queue t (Editor_document (id, Cancel_changes))))
+          then queue t (Editor_document (id, cancel))))
+  ;;
+
+  let await_editor_document_change t document ~after =
+    await_editor_document
+      t
+      ~request:(Await_changes (document, after))
+      ~cancel:Cancel_changes
+  ;;
+
+  let await_editor_assistance t document =
+    await_editor_document
+      t
+      ~request:(Assistance (document, Await))
+      ~cancel:(Assistance (document, Cancel_wait))
+  ;;
+
+  let await_editor_anchor t document ~query ~after =
+    await_editor_document
+      t
+      ~request:(Anchor (document, Await_change (query, after)))
+      ~cancel:(Anchor (document, Cancel_wait))
   ;;
 
   let desktop t request =
@@ -705,11 +729,17 @@ let release_window window =
       <- Map.remove window.app.windows (Window_id.slot window.id |> Int64.to_int_exn))
 ;;
 
+let mark_stopping t =
+  t.stopping <- true;
+  t.quit_phase <- No_quit;
+  t.on_quit <- None
+;;
+
 let shutdown t =
   check t;
   if not t.stopping
   then (
-    t.stopping <- true;
+    mark_stopping t;
     t.on_desktop_pending <- (fun () -> Bonsai.Effect.Ignore);
     t.desktop_subscription <- None;
     t.desktop_pending <- false;
@@ -979,7 +1009,7 @@ module Window = struct
            decline harmless. Saturated ordinary commands cannot strand it. *)
           Int64.equal t.app.correlation Int64.max_value
         then (
-          t.app.stopping <- true;
+          mark_stopping t.app;
           Inbox.wake t.app.inbox)
         else
           queue
@@ -1502,34 +1532,71 @@ let on_reopen t f =
   t.on_reopen <- f
 ;;
 
+let set_quit_handler t f =
+  check t;
+  if not t.stopping then t.on_quit <- Some f
+;;
+
+let ask_windows_to_quit t token =
+  let windows =
+    Map.data t.windows |> List.filter ~f:(fun window -> not (Window.is_closed window))
+  in
+  t.quit_phase <- Awaiting_windows token;
+  let remaining = ref (List.length windows) in
+  let complete (decision : Native_window.Close_decision.t) =
+    match t.quit_phase with
+    | Awaiting_windows active when Int64.equal active token ->
+      (match decision with
+       | Keep_open -> t.quit_phase <- No_quit
+       | Allow ->
+         decr remaining;
+         if !remaining = 0 then shutdown t)
+    | No_quit | Awaiting_application _ | Awaiting_windows _ -> ()
+  in
+  if List.is_empty windows
+  then shutdown t
+  else List.iter windows ~f:(fun window -> decide_close window Application_quit complete)
+;;
+
+let ask_application_to_quit t token decide =
+  let current () =
+    match t.quit_phase with
+    | Awaiting_application active -> Int64.equal active token
+    | No_quit | Awaiting_windows _ -> false
+  in
+  let complete (decision : Native_window.Close_decision.t) =
+    if current ()
+    then (
+      match decision with
+      | Keep_open -> t.quit_phase <- No_quit
+      | Allow -> ask_windows_to_quit t token)
+  in
+  t.quit_phase <- Awaiting_application token;
+  enqueue t (fun () ->
+    if current ()
+    then
+      Bonsai.Effect.Expert.handle
+        (Bonsai.Effect.map (decide ()) ~f:(fun decision ->
+           enqueue t (fun () -> complete decision))))
+;;
+
 let request_quit t =
   check t;
-  if (not t.stopping) && Option.is_none t.quit_pending
-  then (
+  match t.quit_phase with
+  | No_quit when not t.stopping ->
     let token = correlation t in
-    let windows =
-      Map.data t.windows |> List.filter ~f:(fun window -> not (Window.is_closed window))
-    in
-    t.quit_pending <- Some token;
-    let remaining = ref (List.length windows) in
-    let complete decision =
-      if Option.equal Int64.equal t.quit_pending (Some token)
-      then (
-        match decision with
-        | Native_window.Close_decision.Keep_open -> t.quit_pending <- None
-        | Allow ->
-          decr remaining;
-          if !remaining = 0
-          then (
-            t.quit_pending <- None;
-            shutdown t))
-    in
-    if List.is_empty windows
-    then (
-      t.quit_pending <- None;
-      shutdown t)
-    else
-      List.iter windows ~f:(fun window -> decide_close window Application_quit complete))
+    (match t.on_quit with
+     | None -> ask_windows_to_quit t token
+     | Some decide -> ask_application_to_quit t token decide)
+  | No_quit | Awaiting_application _ | Awaiting_windows _ -> ()
+;;
+
+let accepting_windows t =
+  (not t.stopping)
+  &&
+  match t.quit_phase with
+  | No_quit | Awaiting_application _ -> true
+  | Awaiting_windows _ -> false
 ;;
 
 let open_window_config t ?(theme = Gpuio.Theme.default) config component =
@@ -1546,7 +1613,7 @@ let open_window_config t ?(theme = Gpuio.Theme.default) config component =
     config
   in
   check t;
-  if t.stopping || Option.is_some t.quit_pending
+  if not (accepting_windows t)
   then Or_error.error_string "application stopping or quit decision pending"
   else if
     String.is_empty title
@@ -2335,7 +2402,7 @@ let process t = function
     Queue.clear t.commands;
     t.motion <- None;
     t.stopped <- true;
-    t.stopping <- true;
+    mark_stopping t;
     t.on_desktop_pending <- (fun () -> Bonsai.Effect.Ignore);
     t.desktop_subscription <- None;
     t.desktop_pending <- false;
@@ -2363,7 +2430,7 @@ let submit_message ~submit t message =
     | Error Wire.Error_code.Busy -> false
     | Error Closed ->
       t.native_closed <- true;
-      t.stopping <- true;
+      mark_stopping t;
       t.motion <- None;
       Queue.clear t.commands;
       Inbox.wake t.inbox;
@@ -2411,7 +2478,7 @@ let step ?(submit = Gpuio_native.submit) t =
     List.exists events ~f:(function
       | Wire.Event.Stopped -> true
       | _ -> false)
-  then t.stopping <- true;
+  then mark_stopping t;
   let now = t.now () in
   Map.iter t.windows ~f:(fun window ->
     Option.iter window.driver ~f:(fun driver -> Driver.advance_clock driver ~now));
@@ -2505,7 +2572,8 @@ let create_runtime ~document_defaults ~native ~inbox ~scope ~now ~motion ~deskto
   ; dialogs = Int64.Map.empty
   ; window_requests = Int64.Map.empty
   ; window_capabilities = None
-  ; quit_pending = None
+  ; quit_phase = No_quit
+  ; on_quit = None
   ; on_reopen = (fun () -> Bonsai.Effect.Ignore)
   ; asset_registry
   ; document_registry = Document_registry.create ~scope ~wake:(fun () -> Inbox.wake inbox)
@@ -2540,7 +2608,7 @@ let create_runtime ~document_defaults ~native ~inbox ~scope ~now ~motion ~deskto
 ;;
 
 let dispose_runtime app =
-  app.stopping <- true;
+  mark_stopping app;
   finish_cleanup (fun attempt ->
     attempt (fun () -> Asset_registry.close app.asset_registry);
     attempt (fun () -> Document_registry.close app.document_registry);
@@ -2818,6 +2886,95 @@ let%test_module "pending picker command lifecycle" =
                 ~finally:(fun () -> dispose_runtime app)
                 ~f:(fun () ->
                   Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 5. (fun () -> f sw app)))))
+    ;;
+
+    let%expect_test "app Quit can reopen, coalesces, and asks only then-live windows" =
+      with_runtime (fun _ app ->
+        let turn () = List.iter (Inbox.take_turn app.inbox) ~f:(fun job -> job ()) in
+        let open_test_window title =
+          open_window app ~focus:false ~title ~width:400. ~height:300. (fun _ _ ->
+            Bonsai.Cont.return (Gpuio.View.text title))
+        in
+        let own_work = ref 0 in
+        let (_ : unit -> unit) =
+          Scope.Expert.on_cancel (scope app) (fun () -> incr own_work) |> ok
+        in
+        let requested = ref 0
+        and answer = ref None in
+        set_quit_handler app (fun () ->
+          E.Expert.of_fun ~f:(fun ~callback ->
+            incr requested;
+            answer := Some callback));
+        process app Quit_requested;
+        request_quit app;
+        turn ();
+        assert (!requested = 1 && Map.is_empty app.windows && not app.stopping);
+        let first = open_test_window "Confirmation after the last window" |> ok in
+        let old_answer = Option.value_exn !answer in
+        old_answer Keep_open;
+        turn ();
+        assert (!own_work = 0 && not (Window.is_closed first));
+        request_quit app;
+        turn ();
+        assert (!requested = 2);
+        old_answer Allow;
+        turn ();
+        assert (not app.stopping);
+        Window.set_close_handler first (fun _ -> failwith "retired window was queried");
+        Window.close first;
+        let replacement =
+          open_test_window "Replacement during the application decision" |> ok
+        in
+        let window_answer = ref None in
+        Window.set_close_handler replacement (fun reason ->
+          E.Expert.of_fun ~f:(fun ~callback ->
+            assert (Native_window.Close_reason.equal reason Application_quit);
+            window_answer := Some callback));
+        let app_answer = Option.value_exn !answer in
+        app_answer Allow;
+        app_answer Allow;
+        turn ();
+        assert (Result.is_error (open_test_window "Blocked during window decisions"));
+        assert (!own_work = 0 && not app.stopping);
+        request_quit app;
+        turn ();
+        assert (!requested = 2);
+        (Option.value_exn !window_answer) Allow;
+        turn ();
+        app_answer Keep_open;
+        request_quit app;
+        turn ();
+        assert (app.stopping && !own_work = 1);
+        [%test_eq: int]
+          (Queue.count app.commands ~f:(function
+             | Shutdown -> true
+             | _ -> false))
+          1;
+        print_endline
+          "windowless deny preserves app work; later Allow uses current windows once");
+      with_runtime (fun _ app ->
+        process app Quit_requested;
+        assert app.stopping;
+        print_endline "windowless Quit without a hook keeps the default");
+      with_runtime (fun _ app ->
+        let turn () = List.iter (Inbox.take_turn app.inbox) ~f:(fun job -> job ()) in
+        let answer = ref None in
+        set_quit_handler app (fun () ->
+          E.Expert.of_fun ~f:(fun ~callback -> answer := Some callback));
+        request_quit app;
+        turn ();
+        shutdown app;
+        (Option.value_exn !answer) Allow;
+        turn ();
+        request_quit app;
+        [%test_eq: int] (Queue.length app.commands) 1;
+        print_endline "force shutdown retires the pending app decision");
+      [%expect
+        {|
+        windowless deny preserves app work; later Allow uses current windows once
+        windowless Quit without a hook keeps the default
+        force shutdown retires the pending app decision
+        |}]
     ;;
 
     let%expect_test "native close between drain and submission waits for terminal cleanup"
