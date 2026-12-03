@@ -21677,3 +21677,163 @@ index 00000000..e29b2e57
 +};
  pub use state::*;
  pub use textarea::{Textarea, TextareaState};
+--- a/src/input/base/element.rs
++++ b/src/input/base/element.rs
+@@ -1939,6 +1939,8 @@ impl<M: InputModeKind> Element for TextElement<M> {
+             source_revision: state.bridge_revision(),
+             masked: state.masked,
+             range_origin: Point::default(),
++            anchor_clip: None,
++            anchor_window_viewport: Default::default(),
+             visible_range,
+             visible_buffer_lines,
+             visible_line_byte_offsets,
+@@ -2676,6 +2678,18 @@ impl<M: InputModeKind> Element for TextElement<M> {
+             });
+         }
+ 
++        let anchor_window_viewport = window.viewport_size();
++        let anchor_clip = (window.element_opacity() > 0.0).then(|| {
++            let left = input_bounds.left() + prepaint.last_layout.line_number_width;
++            let text_bounds = Bounds::new(
++                point(left, input_bounds.top()),
++                size(
++                    (input_bounds.right() - left).max(px(0.)),
++                    input_bounds.size.height,
++                ),
++            );
++            window.content_mask().bounds.intersect(&text_bounds)
++        });
+         self.state.update(cx, |state, cx| {
+             let geometry_changed = state.last_bounds != Some(bounds)
+                 || state.input_bounds != input_bounds
+@@ -2686,6 +2700,8 @@ impl<M: InputModeKind> Element for TextElement<M> {
+                 });
+             let mut layout = prepaint.last_layout.clone();
+             layout.range_origin = origin + point(scroll_offset, px(0.));
++            layout.anchor_clip = anchor_clip;
++            layout.anchor_window_viewport = anchor_window_viewport;
+             state.last_layout = Some(layout);
+             state.last_layout_scroll_offset = prepaint.cursor_scroll_offset;
+             state.last_bounds = Some(bounds);
+--- a/src/input/base/layout.rs
++++ b/src/input/base/layout.rs
+@@ -1,6 +1,6 @@
+ use std::{ops::Range, rc::Rc};
+ 
+-use gpui::{Bounds, Half, Pixels, Point, ShapedLine, TextAlign, px};
++use gpui::{Bounds, Half, Pixels, Point, ShapedLine, Size, TextAlign, px};
+ 
+ use super::{WrappingIndent, display_map::LineLayout};
+ 
+@@ -16,6 +16,8 @@ pub(super) struct LastLayout {
+     pub(super) source_revision: i64,
+     pub(super) masked: bool,
+     pub(super) range_origin: Point<Pixels>,
++    pub(super) anchor_clip: Option<Bounds<Pixels>>,
++    pub(super) anchor_window_viewport: Size<Pixels>,
+     pub(super) visible_range: Range<usize>,
+     pub(super) visible_buffer_lines: Vec<usize>,
+     pub(super) visible_line_byte_offsets: Vec<usize>,
+--- a/src/input/base/state.rs
++++ b/src/input/base/state.rs
+@@ -376,6 +376,15 @@ impl ColumnarPoint {
+     }
+ }
+ 
++/// Why a retained range cannot currently anchor a screen surface.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum BridgeAnchorUnavailable {
++    /// No complete layout for this text and current viewport.
++    Unpainted,
++    /// One or more endpoints or fragments are outside the clip.
++    Clipped,
++}
++
+ /// The shared text-editing engine behind [`crate::input::InputState`],
+ /// [`crate::input::TextareaState`] and [`crate::input::EditorState`].
+ ///
+@@ -4008,6 +4017,44 @@ impl<M: InputModeKind> InputBaseState<M> {
+         self.text.slice(range)
+     }
+ 
++    /// Rejects ranges outside the original source or splitting a scalar or CRLF.
++    pub fn bridge_valid_source_range(&self, range: &Range<usize>) -> bool {
++        use super::source_highlights::is_source_boundary;
++        range.start <= range.end
++            && range.end <= self.text.len()
++            && is_source_boundary(&self.text, range.start)
++            && is_source_boundary(&self.text, range.end)
++    }
++
++    /// Bounds for a source range wholly visible in the current editor paint.
++    pub fn bridge_anchor_bounds(
++        &self,
++        range: &Range<usize>,
++        window: &Window,
++    ) -> Result<Bounds<Pixels>, BridgeAnchorUnavailable> {
++        use BridgeAnchorUnavailable::{Clipped, Unpainted};
++        let layout = self.last_layout.as_ref().ok_or(Unpainted)?;
++        if self.masked
++            || layout.source_revision != self.bridge_revision
++            || !self.focus_handle.is_rendered(window)
++            || layout.anchor_window_viewport != window.viewport_size()
++            || self.deferred_scroll_offset.is_some()
++            || self.scroll_offset() != self.last_layout_scroll_offset
++        {
++            return Err(Unpainted);
++        }
++        let clip = layout.anchor_clip.ok_or(Clipped)?;
++        let bounds = self.range_to_bounds(range).ok_or(Clipped)?;
++        (bounds.left() >= clip.left()
++            && bounds.left() < clip.right()
++            && bounds.right() <= clip.right()
++            && bounds.top() >= clip.top()
++            && bounds.bottom() <= clip.bottom()
++            && bounds.size.height > px(0.0))
++        .then_some(bounds)
++        .ok_or(Clipped)
++    }
++
+     /// Union of rendered glyph spans and endpoint carets for a UTF-8 source range.
+     /// Coordinates come from one completed paint, in window logical pixels, and
+     /// are not clipped. Both endpoints must be laid out (including overscan).
+--- a/src/input/editor/source_highlights.rs
++++ b/src/input/editor/source_highlights.rs
+@@ -102,6 +102,12 @@ impl SourceHighlights {
+     }
+ }
+ 
++/// Valid source coordinates never split a Unicode scalar or CRLF pair.
++pub(super) fn is_source_boundary(text: &Rope, offset: usize) -> bool {
++    text.is_char_boundary(offset)
++        && (offset == 0 || text.get_byte(offset) != Some(b'\n') || text.byte(offset - 1) != b'\r')
++}
++
+ pub(super) fn validate(
+     text: &Rope,
+     spans: &[SourceHighlightSpan],
+@@ -110,12 +116,6 @@ pub(super) fn validate(
+         return Err(SourceHighlightError::LimitExceeded);
+     }
+ 
+-    let valid_boundary = |offset| {
+-        text.is_char_boundary(offset)
+-            && (offset == 0
+-                || text.get_byte(offset) != Some(b'\n')
+-                || text.byte(offset - 1) != b'\r')
+-    };
+     let mut previous_end = 0;
+     for span in spans {
+         let start = span.start as usize;
+@@ -124,8 +124,8 @@ pub(super) fn validate(
+             || start >= end
+             || end > text.len()
+             || span.foreground > 0xff_ffff
+-            || !valid_boundary(start)
+-            || !valid_boundary(end)
++            || !is_source_boundary(text, start)
++            || !is_source_boundary(text, end)
+         {
+             return Err(SourceHighlightError::InvalidRange);
+         }

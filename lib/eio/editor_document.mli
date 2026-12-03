@@ -122,6 +122,46 @@ module Assistance : sig
     -> (unit, Error.t) Result.t Bonsai.Effect.t
 end
 
+module Anchor : sig
+  module Value = Gpuio.Editor_anchor
+
+  module Scope : sig
+    (** A concrete mounted placement and expected source revision. *)
+    type t
+
+    val of_snapshot : Snapshot.t -> t option
+
+    (** Obtain a scope from exact assistance metadata without reading source.
+        The assistance ticket's admission remains a separate operation. *)
+    val of_assistance : Assistance.Request.t -> t
+  end
+
+  module Observation : sig
+    type t
+
+    val value : t -> Value.t
+  end
+
+  (** Locates a visible caret or range in window-content logical pixels from a
+      completed native paint. Caret follows the directed active selection head.
+      A partially clipped range is unavailable. Requires an active, focused,
+      eligible editor without marked text. It neither moves focus nor reads or
+      changes source. An old attachment or source revision is a terminal error. *)
+  val read
+    :  document
+    -> scope:Scope.t
+    -> Value.Target.t
+    -> (Observation.t, Error.t) Result.t Bonsai.Effect.t
+
+  (** Waits for a change in range, geometry or availability, including a
+      layout-only change at the same source revision. At most one waiter is
+      parked per placement. A second returns [Busy], and Eio cancellation
+      withdraws the exact waiter. A closed placement or changed source revision
+      terminates this observation. A returned geometry describes its completed
+      native paint and should be replaced when the next observation arrives. *)
+  val await_change : document -> after:Observation.t -> (Observation.t, Error.t) Result.t
+end
+
 (** Applies all edits against [if_current]'s exact source revision and attached
     view. The directed selection uses post-edit UTF-8 byte offsets and cannot
     split CRLF. Validation and composition checks precede mutation. One undo

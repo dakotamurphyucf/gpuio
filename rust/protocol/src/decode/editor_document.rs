@@ -116,12 +116,88 @@ impl Decoder<'_> {
         Ok(spans)
     }
 
+    fn editor_source_range(&mut self) -> Result<crate::editor_assistance::Range, DecodeError> {
+        let start = self.int()?;
+        let end = self.int()?;
+        if start < 0 || start > end || end > MAX_TEXT_BYTES as i64 {
+            return Err(DecodeError::Malformed);
+        }
+        Ok(crate::editor_assistance::Range { start, end })
+    }
+
+    fn editor_anchor_query(&mut self) -> Result<crate::editor_anchor::Query, DecodeError> {
+        use crate::editor_anchor::{Query, Scope, Target};
+        let scope = match self.tag()? {
+            0 => Scope::Placement(
+                Attachment {
+                    window: self.window()?,
+                    node: self.node()?,
+                },
+                self.int()?,
+            ),
+            1 => {
+                let generation = self.int()?;
+                if generation <= 0 {
+                    return Err(DecodeError::Malformed);
+                }
+                Scope::Assistance(generation, self.int()?)
+            }
+            _ => return Err(DecodeError::Malformed),
+        };
+        if scope.revision() < 0 {
+            return Err(DecodeError::Malformed);
+        }
+        let target = match self.tag()? {
+            0 => Target::Caret,
+            1 => Target::Range(self.editor_source_range()?),
+            _ => return Err(DecodeError::Malformed),
+        };
+        Ok(Query { scope, target })
+    }
+
+    fn editor_anchor_request(&mut self) -> Result<crate::editor_anchor::Request, DecodeError> {
+        use crate::editor_anchor::{Observation, Request, Unavailable};
+        use crate::editor_geometry::Snapshot;
+        Ok(match self.tag()? {
+            0 => Request::Read(self.editor_anchor_query()?),
+            1 => {
+                let query = self.editor_anchor_query()?;
+                let after = match self.tag()? {
+                    0 => Observation::Visible(
+                        self.editor_source_range()?,
+                        Snapshot {
+                            revision: self.int()?,
+                            x: self.float()?,
+                            y: self.float()?,
+                            width: self.float()?,
+                            height: self.float()?,
+                        },
+                    ),
+                    1 => Observation::Unavailable(match self.tag()? {
+                        0 => Unavailable::Hidden,
+                        1 => Unavailable::Disabled,
+                        2 => Unavailable::Unfocused,
+                        3 => Unavailable::Composing,
+                        4 => Unavailable::Unpainted,
+                        5 => Unavailable::Clipped,
+                        _ => return Err(DecodeError::Malformed),
+                    }),
+                    _ => return Err(DecodeError::Malformed),
+                };
+                if !after.is_valid_for(query) {
+                    return Err(DecodeError::Malformed);
+                }
+                Request::AwaitChange(query, after)
+            }
+            2 => Request::CancelWait,
+            _ => return Err(DecodeError::Malformed),
+        })
+    }
+
     fn editor_assistance_request(
         &mut self,
     ) -> Result<crate::editor_assistance::Request, DecodeError> {
-        use crate::editor_assistance::{
-            MAX_REPLY_BYTES, MAX_REPLY_RANGES, Mode, Range, Reply, Request,
-        };
+        use crate::editor_assistance::{MAX_REPLY_BYTES, MAX_REPLY_RANGES, Mode, Reply, Request};
         Ok(match self.tag()? {
             0 => {
                 let mode = match self.tag()? {
@@ -156,12 +232,7 @@ impl Decoder<'_> {
                     let count = self.count(MAX_REPLY_RANGES)?;
                     let mut ranges = Vec::with_capacity(count);
                     for _ in 0..count {
-                        let start = self.int()?;
-                        let end = self.int()?;
-                        if start < 0 || start > end || end > MAX_TEXT_BYTES as i64 {
-                            return Err(DecodeError::Malformed);
-                        }
-                        ranges.push(Range { start, end });
+                        ranges.push(self.editor_source_range()?);
                     }
                     Request::Resolve(view_generation, request_id, Reply { text, ranges })
                 }
@@ -257,6 +328,10 @@ impl Decoder<'_> {
             11 => Request::Assistance(
                 self.editor_document_handle()?,
                 self.editor_assistance_request()?,
+            ),
+            12 => Request::Anchor(
+                self.editor_document_handle()?,
+                self.editor_anchor_request()?,
             ),
             _ => return Err(DecodeError::Malformed),
         })

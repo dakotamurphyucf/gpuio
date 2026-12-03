@@ -46,9 +46,16 @@ mod document_edit;
 #[path = "editor_layout.rs"]
 mod layout;
 
+#[path = "editor_anchor_host.rs"]
+mod anchor;
+
 #[cfg(all(test, feature = "native-image-tests"))]
 #[path = "editor_layout_test.rs"]
 mod layout_tests;
+
+#[cfg(all(test, feature = "native-image-tests"))]
+#[path = "editor_anchor_test.rs"]
+mod anchor_tests;
 
 #[cfg(all(test, feature = "native-image-tests"))]
 #[path = "editor_format_test.rs"]
@@ -66,6 +73,7 @@ struct Route {
     transport: Arc<Transport>,
     document: Option<Arc<gpuio_protocol::editor_document::Handle>>,
     last: RefCell<Option<EditorSnapshot>>,
+    anchor_waiting: RefCell<Option<anchor::Pending>>,
     last_search: RefCell<Option<gpuio_protocol::editor_search::Snapshot>>,
 }
 impl Route {
@@ -217,6 +225,7 @@ impl Route {
         if self.document.is_some() {
             self.record_revision(state.bridge_revision());
             self.publish_assistance(state, window, cx);
+            self.publish_anchor(state, window, cx, anchor::Paint::Pending);
             return;
         }
         self.publish(snapshot(state, window, cx), EditorEventKind::Changed);
@@ -315,6 +324,7 @@ fn subscribe<T: 'static, M: InputModeKind>(
         let activated = state.clone();
         subscriptions.push(cx.observe_window_activation(window, move |_, window, cx| {
             activation.publish_assistance(activated.read(cx), window, cx);
+            activation.publish_anchor(activated.read(cx), window, cx, anchor::Paint::Pending);
         }));
         let focus = route.clone();
         subscriptions.push(cx.subscribe_in(
@@ -323,6 +333,7 @@ fn subscribe<T: 'static, M: InputModeKind>(
             move |_, state, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Focus | InputEvent::Blur) {
                     focus.publish_assistance(state.read(cx), window, cx);
+                    focus.publish_anchor(state.read(cx), window, cx, anchor::Paint::Pending);
                 }
             },
         ));
@@ -711,6 +722,7 @@ impl Instance {
             transport,
             document: node.editor_document.clone(),
             last: RefCell::new(None),
+            anchor_waiting: RefCell::new(None),
             last_search: RefCell::new(None),
         });
         let combobox = (node.kind == Kind::Combobox)
@@ -954,9 +966,11 @@ impl Instance {
         }
     }
 
-    pub(super) fn refresh_assistance(&self, window: &Window, cx: &App) {
+    pub(super) fn refresh_document_observations(&self, window: &Window, cx: &App) {
         if let State::SourceEditor(entity) = &self.state {
             self.route.publish_assistance(entity.read(cx), window, cx);
+            self.route
+                .publish_anchor(entity.read(cx), window, cx, anchor::Paint::Pending);
         }
     }
 
@@ -1209,6 +1223,7 @@ impl Instance {
             .expect("the mounted editor owns its exact attachment");
         self.route.transport.editor_document_change(progress);
         self.route.transport.editor_document_change(assistance);
+        self.route.close_anchor();
     }
 
     pub(super) fn reload_document(

@@ -32,7 +32,7 @@ pub struct Observation {
     pub trigger: Trigger,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq, BinProtWrite)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BinProtWrite)]
 pub struct Range {
     pub start: i64,
     pub end: i64,

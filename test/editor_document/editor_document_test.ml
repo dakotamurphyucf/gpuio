@@ -278,3 +278,40 @@ let%expect_test "assistance reply shape and exact engine payload" =
   assert (Result.is_error (Bridge.Event.decode malformed));
   [%expect {| |}]
 ;;
+
+let%expect_test "visible and unavailable anchor frames match the native bridge" =
+  let module Anchor = Wire.Anchor in
+  let module Value = Gpuio.Editor_anchor in
+  let module Bridge = Gpuio_protocol.Wire in
+  let caret : Anchor.Query.t = { scope = Assistance (2L, 7L); target = Caret } in
+  let range : Anchor.Query.t = { caret with target = Range { start = 3L; end_ = 5L } } in
+  let command action = Bridge.Message.Editor_document (3L, Anchor (document, action)) in
+  assert (
+    String.equal
+      (Bridge.Message.encode (command (Read caret)) |> ok)
+      "\x18\x03\x0c\x03doc\x02\x00\x01\x02\x07\x00");
+  assert (
+    String.equal
+      (Bridge.Message.encode (command (Await_change (range, Unavailable Clipped))) |> ok)
+      "\x18\x03\x0c\x03doc\x02\x01\x01\x02\x07\x01\x03\x05\x01\x05");
+  let encoded_native =
+    "\x01\x52\x03\x0c\x00\x00\x03\x03\x07\x00\x00\x00\x00\x00\x00\x28\x40\x00\x00\x00\x00\x00\x00\x42\x40\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x30\x40"
+  in
+  (match Bridge.Event.decode encoded_native |> ok with
+   | [ Editor_document_response (3L, Anchor (Observed observation)) ] ->
+     assert (Result.is_error (Value.Expert.of_wire ~query:range observation));
+     (match Value.Expert.of_wire ~query:caret observation |> ok with
+      | Visible { range; geometry } ->
+        assert (Int.equal (Gpuio.Editor_assistance.Range.byte_start range) 3);
+        assert (Float.equal (Gpuio.Editor_geometry.width geometry) 0.);
+        assert (Float.equal (Gpuio.Editor_geometry.x geometry) 12.);
+        assert (Float.equal (Gpuio.Editor_geometry.y geometry) 36.);
+        assert (Float.equal (Gpuio.Editor_geometry.height geometry) 16.)
+      | Unavailable _ -> assert false)
+   | _ -> assert false);
+  let malformed =
+    String.mapi encoded_native ~f:(fun i char -> if i = 32 then '\x40' else char)
+  in
+  assert (Result.is_error (Bridge.Event.decode malformed));
+  [%expect {| |}]
+;;

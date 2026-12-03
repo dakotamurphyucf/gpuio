@@ -636,6 +636,10 @@ impl Tree {
     pub(crate) fn has_editor_documents(&self) -> bool {
         !self.editor_documents.is_empty()
     }
+    pub(crate) fn editor_document_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.editor_documents.keys().copied()
+    }
+
     pub fn root(&self) -> Option<NodeId> {
         self.root
     }

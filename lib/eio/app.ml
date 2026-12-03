@@ -320,7 +320,8 @@ module Expert = struct
     Bonsai.Effect.Expert.of_fun ~f:(fun ~callback ->
       match request with
       | Wire.Editor_document.Request.Await_changes _ | Cancel_changes
-      | Assistance (_, (Await | Cancel_wait)) ->
+      | Assistance (_, (Await | Cancel_wait))
+      | Anchor (_, (Await_change _ | Cancel_wait)) ->
         callback (Wire.Editor_document.Response.Failed Native_failure)
       | _ -> ignore (request_editor_document t request ~complete:callback : int64 option))
   ;;
@@ -349,6 +350,13 @@ module Expert = struct
       t
       ~request:(Assistance (document, Await))
       ~cancel:(Assistance (document, Cancel_wait))
+  ;;
+
+  let await_editor_anchor t document ~query ~after =
+    await_editor_document
+      t
+      ~request:(Anchor (document, Await_change (query, after)))
+      ~cancel:(Anchor (document, Cancel_wait))
   ;;
 
   let desktop t request =

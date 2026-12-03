@@ -144,7 +144,8 @@ fn event_bytes(event: &Event) -> usize {
                 | Response::ResnapshotRequired
                 | Response::ChangesCancelled
                 | Response::HighlightsSet
-                | Response::Assistance(_) => 0,
+                | Response::Assistance(_)
+                | Response::Anchor(_) => 0,
             }
         }
         Event::EditorDocumentMountRejected(_, _, handle, _) => handle.id.len(),
@@ -296,6 +297,10 @@ impl Mailbox {
                     | gpuio_protocol::editor_document::Request::Assistance(
                         _,
                         gpuio_protocol::editor_assistance::Request::CancelWait
+                    )
+                    | gpuio_protocol::editor_document::Request::Anchor(
+                        _,
+                        gpuio_protocol::editor_anchor::Request::CancelWait
                     )
             )
         );

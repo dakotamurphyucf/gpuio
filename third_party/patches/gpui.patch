@@ -5236,3 +5236,21 @@
  
      fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
          self.0.lock().hit_test_window_control_callback = Some(callback);
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -619,6 +619,15 @@ impl FocusHandle {
+         self.id.within_focused(window, cx)
+     }
+ 
++    /// Whether this focus owner is present in the most recently rendered frame.
++    pub fn is_rendered(&self, window: &Window) -> bool {
++        window
++            .rendered_frame
++            .dispatch_tree
++            .focusable_node_id(self.id)
++            .is_some()
++    }
++
+     /// Obtains whether this handle contains the given handle in the most recently rendered frame.
+     pub fn contains(&self, other: &Self, window: &Window) -> bool {
+         self.id.contains(other.id, window)

@@ -730,7 +730,27 @@ impl View {
         self.sync_input_content(window, cx);
         self.sync_scrollbars(window, cx);
         for editor in self.editors.values() {
-            editor.refresh_assistance(window, cx);
+            editor.refresh_document_observations(window, cx);
+        }
+    }
+
+    fn has_document_anchor_waiters(&self) -> bool {
+        self.session.borrow().tree(self.id).is_some_and(|tree| {
+            tree.editor_document_nodes().any(|node| {
+                self.editors
+                    .get(&node)
+                    .is_some_and(editor::Instance::has_anchor_waiter)
+            })
+        })
+    }
+
+    fn finish_document_anchor_paint(&self, window: &Window, cx: &App) {
+        if let Some(tree) = self.session.borrow().tree(self.id) {
+            for node in tree.editor_document_nodes() {
+                if let Some(editor) = self.editors.get(&node) {
+                    editor.refresh_anchor(window, cx);
+                }
+            }
         }
     }
 
@@ -1896,7 +1916,8 @@ impl Render for View {
                     // the complete effect cycle has painted; never request a frame.
                     if program_finish
                         .update(cx, |view, _| {
-                            !view.animation_programs.is_empty()
+                            view.has_document_anchor_waiters()
+                                || !view.animation_programs.is_empty()
                                 || !view.container_queries.is_empty()
                                 || !view.avatar_fallbacks.is_empty()
                                 || !view.carousels.is_empty()
@@ -1935,6 +1956,7 @@ impl Render for View {
                                 view.finish_split_group_paint(window, cx);
                                 view.finish_scrollbar_paint(window, cx);
                                 view.finish_layered_toast_paint(window, cx);
+                                view.finish_document_anchor_paint(window, cx);
                                 for owner in view.progresses.values() {
                                     owner.finish_frame();
                                 }
@@ -2399,21 +2421,32 @@ pub fn run(transport: Arc<Transport>) {
                                     transport.editor_document_change(progress);
                                     continue;
                                 }
-                                Request::Assistance(handle, request) => {
-                                    use gpuio_protocol::editor_assistance::Request as Assistance;
-                                    let withdrawing = matches!(request, Assistance::CancelWait);
+                                request @ (Request::Assistance(..) | Request::Anchor(..)) => {
+                                    let withdrawing = matches!(
+                                        request,
+                                        Request::Assistance(_, gpuio_protocol::editor_assistance::Request::CancelWait)
+                                            | Request::Anchor(_, gpuio_protocol::editor_anchor::Request::CancelWait)
+                                    );
                                     let response = (|| {
                                         let attachment = {
                                             let session = session.borrow();
                                             session.check_ready().map_err(|_| Error::Closed)?;
-                                            session.editor_documents.attachment(&handle)?.ok_or(Error::StaleView)?
+                                            let handle = request.document().ok_or(Error::StaleView)?;
+                                            session.editor_documents.attachment(handle)?.ok_or(Error::StaleView)?
                                         };
                                         let window = windows.get(&attachment.window).ok_or(Error::Closed)?;
                                         window
                                             .update(cx, |view, window, cx| {
-                                                view.editors.get(&attachment.node)
-                                                    .ok_or(Error::StaleView)?
-                                                    .assistance_request(request, correlation, window, cx)
+                                                let editor = view.editors.get(&attachment.node).ok_or(Error::StaleView)?;
+                                                match request {
+                                                    Request::Assistance(_, request) => editor.assistance_request(
+                                                        request, correlation, window, cx,
+                                                    ),
+                                                    Request::Anchor(_, request) => editor.anchor_request(
+                                                        request, correlation, window, cx,
+                                                    ),
+                                                    _ => unreachable!("this branch dispatches mounted editor observations"),
+                                                }
                                             })
                                             .map_err(|_| Error::Closed)?
                                     })();

@@ -358,6 +358,112 @@ module Assistance = struct
   end
 end
 
+module Anchor = struct
+  module Scope = struct
+    type t =
+      | Placement of Attachment.t * int64
+      | Assistance of int64 * int64
+    [@@deriving bin_io, equal]
+
+    let revision = function
+      | Placement (_, revision) | Assistance (_, revision) -> revision
+    ;;
+
+    let valid = function
+      | Placement (_, revision) -> Int64.(revision >= 0L)
+      | Assistance (generation, revision) -> Int64.(generation > 0L && revision >= 0L)
+    ;;
+  end
+
+  module Target = struct
+    type t =
+      | Caret
+      | Range of Assistance.Range.t
+    [@@deriving bin_io, equal]
+
+    let valid = function
+      | Caret -> true
+      | Range range -> Assistance.Range.valid range
+    ;;
+  end
+
+  module Query = struct
+    type t =
+      { scope : Scope.t
+      ; target : Target.t
+      }
+    [@@deriving bin_io, equal]
+
+    let valid t = Scope.valid t.scope && Target.valid t.target
+  end
+
+  module Unavailable = struct
+    type t =
+      | Hidden
+      | Disabled
+      | Unfocused
+      | Composing
+      | Unpainted
+      | Clipped
+    [@@deriving bin_io, equal, sexp_of]
+  end
+
+  module Observation = struct
+    type t =
+      | Visible of Assistance.Range.t * Editor_geometry_wire.t
+      | Unavailable of Unavailable.t
+    [@@deriving bin_io, equal]
+
+    let valid = function
+      | Unavailable _ -> true
+      | Visible (range, geometry) ->
+        Assistance.Range.valid range
+        && Editor_geometry_wire.is_valid geometry
+        && ((not (Int64.equal range.start range.end_)) || Float.equal geometry.width 0.)
+    ;;
+
+    let valid_for (query : Query.t) observation =
+      valid observation
+      &&
+      match observation with
+      | Unavailable _ -> true
+      | Visible (range, geometry) ->
+        Int64.equal geometry.revision (Scope.revision query.scope)
+        &&
+          (match query.target with
+          | Caret -> Int64.equal range.start range.end_
+          | Range expected -> Assistance.Range.equal expected range)
+    ;;
+  end
+
+  module Request = struct
+    type t =
+      | Read of Query.t
+      | Await_change of Query.t * Observation.t
+      | Cancel_wait
+    [@@deriving bin_io, equal]
+
+    let valid = function
+      | Read query -> Query.valid query
+      | Await_change (query, after) ->
+        Query.valid query && Observation.valid_for query after
+      | Cancel_wait -> true
+    ;;
+  end
+
+  module Response = struct
+    type t =
+      | Observed of Observation.t
+      | Wait_cancelled
+    [@@deriving bin_io, equal]
+
+    let valid = function
+      | Observed observation -> Observation.valid observation
+      | Wait_cancelled -> true
+    ;;
+  end
+end
+
 module Request = struct
   type t =
     | Open of string * string * Backing.t
@@ -372,6 +478,7 @@ module Request = struct
     | Cancel_changes
     | Set_highlights of Target.t * Highlight.Layer.t * Highlight.Span.t list
     | Assistance of Handle.t * Assistance.Request.t
+    | Anchor of Handle.t * Anchor.Request.t
   [@@deriving bin_io, equal]
 
   let sexp_of_t = function
@@ -387,6 +494,7 @@ module Request = struct
     | Cancel_changes -> Atom "Cancel_changes"
     | Set_highlights _ -> Atom "Set_highlights"
     | Assistance _ -> Atom "Assistance"
+    | Anchor _ -> Atom "Anchor"
   ;;
 
   let valid = function
@@ -397,6 +505,7 @@ module Request = struct
     | Set_highlights (target, _, spans) -> Target.valid target && Highlight.valid spans
     | Assistance (handle, request) ->
       Handle.valid handle && Assistance.Request.valid request
+    | Anchor (handle, request) -> Handle.valid handle && Anchor.Request.valid request
     | Open _
     | Read _
     | Prepare_save _
@@ -421,6 +530,7 @@ module Response = struct
     | Changes_cancelled
     | Highlights_set
     | Assistance of Assistance.Response.t
+    | Anchor of Anchor.Response.t
   [@@deriving bin_io, equal]
 
   let sexp_of_t = function
@@ -436,5 +546,6 @@ module Response = struct
     | Changes_cancelled -> Atom "Changes_cancelled"
     | Highlights_set -> Atom "Highlights_set"
     | Assistance _ -> Atom "Assistance"
+    | Anchor _ -> Atom "Anchor"
   ;;
 end

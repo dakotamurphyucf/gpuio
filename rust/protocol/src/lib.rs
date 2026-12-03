@@ -48,6 +48,7 @@ pub mod document_profile;
 pub mod document_style;
 pub use decode::decode_document_style;
 pub mod drag_drop;
+pub mod editor_anchor;
 pub mod editor_assistance;
 pub mod editor_document;
 pub mod editor_frame;

@@ -218,6 +218,82 @@ module Assistance = struct
   ;;
 end
 
+module Anchor = struct
+  module Value = Gpuio.Editor_anchor
+  module Anchor_wire = Wire.Anchor
+
+  module Scope = struct
+    type t =
+      { owner : document
+      ; proof : Anchor_wire.Scope.t
+      }
+
+    let of_snapshot (snapshot : Snapshot.t) =
+      Option.map
+        (Gpuio.Editor_document.Expert.target_of_snapshot snapshot.value)
+        ~f:(fun target ->
+          { owner = snapshot.owner
+          ; proof = Placement (target.attachment, target.revision)
+          })
+    ;;
+
+    let of_assistance (request : Assistance.Request.t) =
+      let generation =
+        Gpuio.Editor_assistance.Expert.view_generation_to_wire request.view_generation
+      in
+      let revision = Gpuio.Editor_assistance.Context.revision request.context in
+      { owner = request.owner
+      ; proof = Assistance (generation, Input.Revision.to_int64 revision)
+      }
+    ;;
+  end
+
+  module Observation = struct
+    type t =
+      { owner : document
+      ; query : Anchor_wire.Query.t
+      ; raw : Anchor_wire.Observation.t
+      ; value : Value.t
+      }
+
+    let value t = t.value
+  end
+
+  let decode document query = function
+    | Wire.Response.Anchor (Observed raw) ->
+      (match Value.Expert.of_wire ~query raw with
+       | Ok value -> Ok { Observation.owner = document; query; raw; value }
+       | Error _ -> Error Error.Native_failure)
+    | Failed error -> Error (Gpuio.Editor_document.Expert.error_of_wire error)
+    | _ -> Error Native_failure
+  ;;
+
+  let read document ~(scope : Scope.t) target =
+    if not (same_document document scope.owner)
+    then Effect.return (Error Error.Stale_document)
+    else (
+      let query : Anchor_wire.Query.t =
+        { scope = scope.proof; target = Value.Expert.target_to_wire target }
+      in
+      request
+        document.app
+        (Anchor (Gpuio.Editor_document.Expert.handle_to_wire document.handle, Read query))
+        ~decode:(decode document query))
+  ;;
+
+  let await_change document ~(after : Observation.t) =
+    if not (same_document document after.owner)
+    then Error Error.Stale_document
+    else
+      App.Expert.await_editor_anchor
+        document.app
+        (Gpuio.Editor_document.Expert.handle_to_wire document.handle)
+        ~query:after.query
+        ~after:after.raw
+      |> decode document after.query
+  ;;
+end
+
 let request_placement t ~(if_current : Snapshot.t) ~message ~decode =
   if not (same_document t if_current.owner)
   then Effect.return (Error Error.Stale_document)

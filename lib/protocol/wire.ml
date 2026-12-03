@@ -1623,6 +1623,8 @@ module Event = struct
       Int64.(request > 0L && revision > 0L)
     | Editor_document_response (request, Assistance response) ->
       Int64.(request > 0L) && Editor_document.Assistance.Response.valid response
+    | Editor_document_response (request, Anchor response) ->
+      Int64.(request > 0L) && Editor_document.Anchor.Response.valid response
     | Editor_document_response (request, _) -> Int64.(request > 0L)
     | Editor_document_mount_rejected (_, revision, document, _) ->
       Int64.(revision > 0L) && Editor_document.Handle.valid document

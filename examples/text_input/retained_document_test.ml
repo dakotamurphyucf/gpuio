@@ -262,14 +262,83 @@ let edit_at_end owner current =
           ~selection:(selection ~anchor:0 ~head:0)))
 ;;
 
-let parked_wait ~sw owner after =
+let parked_wait ~sw await =
   let started, mark_started = Eio.Promise.create () in
   let outcome, finish = Eio.Promise.create () in
   Eio.Fiber.fork ~sw (fun () ->
     Eio.Promise.resolve mark_started ();
-    Eio.Promise.resolve finish (Changes.await owner ~after));
+    Eio.Promise.resolve finish (await ()));
   Eio.Promise.await started;
   outcome
+;;
+
+let exercise_anchors app ~clock owner initial =
+  let module Anchor = Document.Anchor in
+  change_task app (fun () ->
+    Eio.Time.Timeout.run_exn (Eio.Time.Timeout.seconds clock 8.) (fun () ->
+      let scope = Anchor.Scope.of_snapshot initial |> Option.value_exn in
+      let read target = await_effect (document (Anchor.read owner ~scope target)) in
+      let bounds label observation =
+        match Anchor.Observation.value observation with
+        | Visible { geometry; _ } -> geometry
+        | Unavailable reason ->
+          failwithf
+            "%s anchor unavailable: %s"
+            label
+            (Sexp.to_string_hum (Anchor.Value.Unavailable.sexp_of_t reason))
+            ()
+      in
+      let result = function
+        | Ok observation -> observation
+        | Error error -> failwith (Sexp.to_string_hum (Document.Error.sexp_of_t error))
+      in
+      let rec until_visible observation =
+        match Anchor.Observation.value observation with
+        | Visible _ -> observation
+        | Unavailable (Unpainted | Unfocused) ->
+          Anchor.await_change owner ~after:observation |> result |> until_visible
+        | Unavailable _ -> observation
+      in
+      let caret = read Caret |> until_visible in
+      let range =
+        Gpuio.Editor_assistance.Range.create ~byte_start:0 ~byte_end:3 |> Or_error.ok_exn
+      in
+      let caret_bounds = bounds "initial caret" caret in
+      let range_bounds = read (Range range) |> bounds "initial range" in
+      assert (Float.equal (Gpuio.Editor_geometry.width caret_bounds) 0.);
+      assert (Float.(Gpuio.Editor_geometry.width range_bounds > 0.));
+      assert (
+        Float.equal
+          (Gpuio.Editor_geometry.height caret_bounds)
+          (Gpuio.Editor_geometry.height range_bounds));
+      let select selection =
+        await_effect
+          (document (Document.navigate owner ~if_current:initial Select ~selection))
+      in
+      Eio.Switch.run (fun sw ->
+        let context, parked = Eio.Promise.create () in
+        let cancelled, acknowledge = Eio.Promise.create () in
+        Eio.Fiber.fork ~sw (fun () ->
+          Eio.Cancel.sub (fun context ->
+            Eio.Promise.resolve parked context;
+            match Anchor.await_change owner ~after:caret with
+            | exception Eio.Cancel.Cancelled _ -> Eio.Promise.resolve acknowledge ()
+            | _ -> failwith "anchor waiter was not cancelled"));
+        let context = Eio.Promise.await context in
+        expect_edit_error (Anchor.await_change owner ~after:caret) Busy;
+        Eio.Cancel.cancel context Exit;
+        Eio.Promise.await cancelled;
+        let actual = parked_wait ~sw (fun () -> Anchor.await_change owner ~after:caret) in
+        expect_edit_error (Anchor.await_change owner ~after:caret) Busy;
+        let changed = select (selection ~anchor:0 ~head:3) in
+        let next = Eio.Promise.await actual |> result |> bounds "moved caret" in
+        assert (
+          Float.(Gpuio.Editor_geometry.x next > Gpuio.Editor_geometry.x caret_bounds));
+        assert (
+          Input.Revision.equal (Gpuio.Editor_geometry.revision next) (revision initial));
+        assert (String.equal (text changed) (text initial)));
+      ignore (select (Value.Snapshot.selection (snapshot initial)) : Document.Snapshot.t);
+      print_endline "GPUIO_EDITOR_ANCHORS_OK"))
 ;;
 
 let exercise_assistance app ~clock owner =
@@ -299,7 +368,16 @@ let exercise_assistance app ~clock owner =
         Gpuio.Editor_document.Handle.equal
           (Assistance.Request.document original)
           (Document.handle owner));
+      let module Anchor = Document.Anchor in
+      let scope = Anchor.Scope.of_assistance original in
+      let anchored = await_effect (document (Anchor.read owner ~scope Caret)) in
       let before = await_effect (document (Document.read owner)) in
+      let scope = Anchor.Scope.of_snapshot before |> Option.value_exn in
+      let from_snapshot = await_effect (document (Anchor.read owner ~scope Caret)) in
+      assert (
+        Anchor.Value.equal
+          (Anchor.Observation.value anchored)
+          (Anchor.Observation.value from_snapshot));
       assert (Input.Revision.equal (revision before) (request_revision original));
       let reply =
         let range = Value.Range.create ~byte_start:4 ~byte_end:6 |> Or_error.ok_exn in
@@ -380,7 +458,7 @@ let exercise_changes app owner detached =
         expect_edit_error (Changes.await owner ~after) Busy;
         Eio.Cancel.cancel context Exit;
         Eio.Promise.await cancelled;
-        let progressed = parked_wait ~sw owner after in
+        let progressed = parked_wait ~sw (fun () -> Changes.await owner ~after) in
         assert (Result.is_ok (set owner ~if_current:initial ~spans:layer));
         let invalid = spans_until (String.length (text initial) + 1) in
         expect_edit_error (set owner ~if_current:initial ~spans:invalid) Invalid_range;
@@ -430,7 +508,9 @@ let exercise_changes app owner detached =
         (revision next));
     Eio.Switch.run (fun sw ->
       let last = await_effect (document (Changes.resnapshot detached)) in
-      let outcome = parked_wait ~sw detached (Changes.cursor last) in
+      let outcome =
+        parked_wait ~sw (fun () -> Changes.await detached ~after:(Changes.cursor last))
+      in
       ignore
         (await_effect
            (document (Document.close detached ~if_unchanged:(guard last) ~policy:Discard))
@@ -527,6 +607,9 @@ let exercise
       assert (String.equal (text other) "let β = 3");
       assert (Value.Status.equal (status initial) Clean))
   in
+  let%bind _ = command first_view initial Focus in
+  let%bind () = settle () in
+  let%bind () = exercise_anchors app ~clock first initial in
   let%bind () = exercise_assistance app ~clock first in
   let%bind () = exercise_edit_policy first initial ~set_policy ~settle in
   let%bind initial = exercise_edits first initial ~undo_or_redo:(command first_view) in
@@ -694,6 +777,9 @@ let exercise
   let%bind remounted = await first ~mounted:true in
   let%bind () = settle () in
   let%bind stale = run_command first_view current Undo in
+  let module Anchor = Document.Anchor in
+  let old_anchor = Anchor.Scope.of_snapshot current |> Option.value_exn in
+  let%bind stale_anchor = Anchor.read first ~scope:old_anchor Caret in
   let%bind stale_edit =
     Document.apply_edits
       first
@@ -704,6 +790,7 @@ let exercise
   let%bind () =
     check (fun () ->
       expect_edit_error stale_edit Stale_view;
+      expect_edit_error stale_anchor Stale_view;
       assert (String.equal (text remounted) (text detached));
       assert (
         Value.Guard.equal
@@ -745,7 +832,7 @@ let exercise
       Eio.Time.Timeout.run_exn (Eio.Time.Timeout.seconds clock 8.) (fun () ->
         Eio.Switch.run (fun sw ->
           let after = Changes.cursor before_transfer in
-          let progress = parked_wait ~sw first after in
+          let progress = parked_wait ~sw (fun () -> Changes.await first ~after) in
           expect_edit_error (Changes.await first ~after) Busy;
           await_effect (set_tabs (false, false));
           let detached = await_effect (await first ~mounted:false) in
@@ -762,8 +849,16 @@ let exercise
           in
           assert (
             Input.Revision.equal (Changes.Cursor.revision through) (revision probe_view));
-          let after_edit = parked_wait ~sw first through in
+          let after_edit =
+            parked_wait ~sw (fun () -> Changes.await first ~after:through)
+          in
           expect_edit_error (Changes.await first ~after:through) Busy;
+          let scope = Anchor.Scope.of_snapshot probe_view |> Option.value_exn in
+          let observation = await_effect (document (Anchor.read first ~scope Caret)) in
+          let anchor_closed =
+            parked_wait ~sw (fun () -> Anchor.await_change first ~after:observation)
+          in
+          expect_edit_error (Anchor.await_change first ~after:observation) Busy;
           let closed_by_request = ref false in
           App.Window.set_close_handler probe (fun reason ->
             check (fun () ->
@@ -772,6 +867,7 @@ let exercise
               Gpuio.Window.Close_decision.Allow));
           App.Window.request_close probe;
           let last = await_effect (await first ~mounted:false) in
+          expect_edit_error (Eio.Promise.await anchor_closed) Stale_view;
           assert !closed_by_request;
           assert (String.equal (text last) "let α = 8x");
           assert (
@@ -1122,7 +1218,7 @@ let run () =
     in
     App.open_window
       app
-      ~focus:false
+      ~focus:true
       ~width:460.
       ~height:300.
       ~title:"GPUIO retained source editor test"

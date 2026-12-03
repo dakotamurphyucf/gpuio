@@ -233,3 +233,29 @@ request available for correction. `Limit_exceeded` covers exhausted native
 identity or bridge capacity, and constructors reject over-limit payloads
 before transport. A successful resolve acknowledges admission. It performs
 no edit, displays no result and grants no future mutation authority.
+
+## Visible caret and range anchors
+
+Use `Gpuio_eio.Editor_document.Anchor.Scope` to capture the mounted placement
+and source revision from an existing document snapshot or an assistance
+observation. The latter needs no source read. `Anchor.read` returns a
+`Gpuio.Editor_anchor` value. The caret target follows the active selection's
+directed head and returns zero width with the native line height. A range uses
+half-open original UTF-8 byte offsets and the geometry of its laid-out glyphs
+and endpoint carets. A range that splits a Unicode scalar or a CRLF pair
+returns `Invalid_range`.
+
+Visible coordinates use logical pixels relative to the window content. An
+anchor requires a completed paint, an active focused editor and a range wholly
+inside the editor's content clip. A hidden, disabled, unfocused or composing
+editor, a pending layout or a clipped range yields a typed unavailable
+observation. The existing ordinary range geometry query can also describe
+unclipped overscan. A changed revision or retired attachment ends the anchor's
+scope.
+
+Pass the returned observation to `Anchor.await_change` to react to native
+selection, viewport and paint changes, including scrolling and resizing at the
+same source revision. The bridge parks one waiter per placement, coalesces
+changes to the latest sample and withdraws the exact waiter on Eio
+cancellation. An unchanged paint requests no extra frame and sends no new
+result. The anchor API leaves source, undo history, selection and focus intact.

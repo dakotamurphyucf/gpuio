@@ -47,6 +47,10 @@ impl State {
         self.last_request = 0;
     }
 
+    pub fn view_generation(&self) -> i64 {
+        self.view_generation
+    }
+
     pub fn enabled(&self) -> bool {
         matches!(self.mode, Mode::Enabled(_))
     }

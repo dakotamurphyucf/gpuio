@@ -376,6 +376,15 @@ impl ColumnarPoint {
     }
 }
 
+/// Why a retained range cannot currently anchor a screen surface.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BridgeAnchorUnavailable {
+    /// No complete layout for this text and current viewport.
+    Unpainted,
+    /// One or more endpoints or fragments are outside the clip.
+    Clipped,
+}
+
 /// The shared text-editing engine behind [`crate::input::InputState`],
 /// [`crate::input::TextareaState`] and [`crate::input::EditorState`].
 ///
@@ -4006,6 +4015,44 @@ impl<M: InputModeKind> InputBaseState<M> {
         let range_utf16 = self.range_to_utf16(&self.selected_range());
         let range = self.range_from_utf16(&range_utf16);
         self.text.slice(range)
+    }
+
+    /// Rejects ranges outside the original source or splitting a scalar or CRLF.
+    pub fn bridge_valid_source_range(&self, range: &Range<usize>) -> bool {
+        use super::source_highlights::is_source_boundary;
+        range.start <= range.end
+            && range.end <= self.text.len()
+            && is_source_boundary(&self.text, range.start)
+            && is_source_boundary(&self.text, range.end)
+    }
+
+    /// Bounds for a source range wholly visible in the current editor paint.
+    pub fn bridge_anchor_bounds(
+        &self,
+        range: &Range<usize>,
+        window: &Window,
+    ) -> Result<Bounds<Pixels>, BridgeAnchorUnavailable> {
+        use BridgeAnchorUnavailable::{Clipped, Unpainted};
+        let layout = self.last_layout.as_ref().ok_or(Unpainted)?;
+        if self.masked
+            || layout.source_revision != self.bridge_revision
+            || !self.focus_handle.is_rendered(window)
+            || layout.anchor_window_viewport != window.viewport_size()
+            || self.deferred_scroll_offset.is_some()
+            || self.scroll_offset() != self.last_layout_scroll_offset
+        {
+            return Err(Unpainted);
+        }
+        let clip = layout.anchor_clip.ok_or(Clipped)?;
+        let bounds = self.range_to_bounds(range).ok_or(Clipped)?;
+        (bounds.left() >= clip.left()
+            && bounds.left() < clip.right()
+            && bounds.right() <= clip.right()
+            && bounds.top() >= clip.top()
+            && bounds.bottom() <= clip.bottom()
+            && bounds.size.height > px(0.0))
+        .then_some(bounds)
+        .ok_or(Clipped)
     }
 
     /// Union of rendered glyph spans and endpoint carets for a UTF-8 source range.

@@ -520,3 +520,102 @@ fn assistance_matches_ocaml_and_checks_bounds_before_dispatch() {
         );
     }
 }
+
+#[test]
+fn visible_anchor_frames_are_bounded_and_match_ocaml() {
+    use gpuio_protocol::{
+        editor_anchor::{
+            self as anchor, Observation, Query, Request as Command, Scope, Unavailable,
+        },
+        editor_assistance::Range,
+        editor_geometry::Snapshot,
+    };
+    let handle = Handle {
+        id: "doc".into(),
+        incarnation: 2,
+    };
+    let message = |action| Message::EditorDocument(3, Request::Anchor(handle.clone(), action));
+    let caret = Query {
+        scope: Scope::Assistance(2, 7),
+        target: anchor::Target::Caret,
+    };
+    let request = message(Command::Read(caret));
+    assert_eq!(
+        bytes(&request),
+        b"\x18\x03\x0c\x03doc\x02\x00\x01\x02\x07\x00"
+    );
+    assert_eq!(decode(&bytes(&request)), Ok(request));
+    let range = Query {
+        target: anchor::Target::Range(Range { start: 3, end: 5 }),
+        ..caret
+    };
+    let await_clip = message(Command::AwaitChange(
+        range,
+        Observation::Unavailable(Unavailable::Clipped),
+    ));
+    assert_eq!(
+        bytes(&await_clip),
+        b"\x18\x03\x0c\x03doc\x02\x01\x01\x02\x07\x01\x03\x05\x01\x05"
+    );
+    assert_eq!(decode(&bytes(&await_clip)), Ok(await_clip));
+
+    let offset = Range { start: 3, end: 3 };
+    let geometry = Snapshot {
+        revision: 7,
+        x: 12.,
+        y: 36.,
+        width: 0.,
+        height: 16.,
+    };
+    let visible = Observation::Visible(offset, geometry);
+    let event =
+        Event::EditorDocumentResponse(3, Response::Anchor(anchor::Response::Observed(visible)));
+    let mut expected = b"\x01\x52\x03\x0c\x00\x00\x03\x03\x07".to_vec();
+    for number in [12., 36., 0., 16.] as [f64; 4] {
+        expected.extend_from_slice(&number.to_le_bytes());
+    }
+    assert_eq!(bytes(&vec![event]), expected);
+    for invalid in [
+        message(Command::Read(Query {
+            scope: Scope::Assistance(0, 7),
+            ..caret
+        })),
+        message(Command::Read(Query {
+            target: anchor::Target::Range(Range { start: 4, end: 3 }),
+            ..caret
+        })),
+        message(Command::AwaitChange(range, visible)),
+        message(Command::AwaitChange(
+            caret,
+            Observation::Visible(
+                offset,
+                Snapshot {
+                    height: f64::NAN,
+                    ..geometry
+                },
+            ),
+        )),
+        message(Command::AwaitChange(
+            caret,
+            Observation::Visible(
+                offset,
+                Snapshot {
+                    width: 4.,
+                    ..geometry
+                },
+            ),
+        )),
+        message(Command::AwaitChange(
+            caret,
+            Observation::Visible(
+                offset,
+                Snapshot {
+                    revision: 8,
+                    ..geometry
+                },
+            ),
+        )),
+    ] {
+        assert_eq!(decode(&bytes(&invalid)), Err(DecodeError::Malformed));
+    }
+}

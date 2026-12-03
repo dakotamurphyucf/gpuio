@@ -305,6 +305,13 @@ module Expert : sig
   (** Application-scoped desktop protocol. At most 16 pending requests; closing
       resolves them with [Closed]. Requesting [Take_links] consumes the native
       FIFO and its overflow counter, without routing or interpreting its values. *)
+  val await_editor_anchor
+    :  t
+    -> Gpuio_protocol.Wire.Editor_document.Handle.t
+    -> query:Gpuio_protocol.Wire.Editor_document.Anchor.Query.t
+    -> after:Gpuio_protocol.Wire.Editor_document.Anchor.Observation.t
+    -> Gpuio_protocol.Wire.Editor_document.Response.t
+
   val desktop
     :  t
     -> Gpuio_protocol.Desktop_wire.Request.t

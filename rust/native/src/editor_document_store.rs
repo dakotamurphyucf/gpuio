@@ -216,7 +216,8 @@ impl Store {
             Request::Edit(..)
             | Request::Navigate(..)
             | Request::SetHighlights(..)
-            | Request::Assistance(..) => {
+            | Request::Assistance(..)
+            | Request::Anchor(..) => {
                 return Err(Error::StaleView);
             }
         };
@@ -316,6 +317,18 @@ impl Store {
             return Err(Error::StaleView);
         }
         Ok(&mut document.assistance)
+    }
+
+    pub fn attachment_generation(
+        &self,
+        handle: &Handle,
+        attachment: Attachment,
+    ) -> Result<i64, Error> {
+        let document = self.get(handle)?;
+        if !matches!(document.placement, Placement::Attached(actual) if actual == attachment) {
+            return Err(Error::StaleView);
+        }
+        Ok(document.assistance.view_generation())
     }
 
     pub fn await_changes(

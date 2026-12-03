@@ -102,6 +102,12 @@ impl SourceHighlights {
     }
 }
 
+/// Valid source coordinates never split a Unicode scalar or CRLF pair.
+pub(super) fn is_source_boundary(text: &Rope, offset: usize) -> bool {
+    text.is_char_boundary(offset)
+        && (offset == 0 || text.get_byte(offset) != Some(b'\n') || text.byte(offset - 1) != b'\r')
+}
+
 pub(super) fn validate(
     text: &Rope,
     spans: &[SourceHighlightSpan],
@@ -110,12 +116,6 @@ pub(super) fn validate(
         return Err(SourceHighlightError::LimitExceeded);
     }
 
-    let valid_boundary = |offset| {
-        text.is_char_boundary(offset)
-            && (offset == 0
-                || text.get_byte(offset) != Some(b'\n')
-                || text.byte(offset - 1) != b'\r')
-    };
     let mut previous_end = 0;
     for span in spans {
         let start = span.start as usize;
@@ -124,8 +124,8 @@ pub(super) fn validate(
             || start >= end
             || end > text.len()
             || span.foreground > 0xff_ffff
-            || !valid_boundary(start)
-            || !valid_boundary(end)
+            || !is_source_boundary(text, start)
+            || !is_source_boundary(text, end)
         {
             return Err(SourceHighlightError::InvalidRange);
         }

@@ -85,14 +85,14 @@
     "version": "0.6.1",
     "gpui_commit": "a57ba9b17c433ea1ebfdec8f649f4fa5a402d03b",
     "archive_sha256": "909c00c97bbfce11607eef7d3eccd01201d591af9d26cd9ebadfe0c90fca502f",
-    "patch_sha256": "3b1f55ec9ecb1dbfb882fe95450d1a59a0fb34dfb9412634c2df4f0f6abea569"
+    "patch_sha256": "f1ed394d268fcc9202ead784fdfcc15a620d8241026cf8819ed390715b40e303"
   },
   "gpui": {
     "url": "https://github.com/zed-industries/zed.git",
     "commit": "a57ba9b17c433ea1ebfdec8f649f4fa5a402d03b",
     "version": "0.2.2",
     "archive_sha256": "10c9f20251c4ed9427db19456c6f8987ffd00bf7ef82df11edc6c75b13ff9fa2",
-    "patch_sha256": "b0bc8ae94ea8851553de0ce99c2dd988b6aaac04c10f1122f1838389571f99ef"
+    "patch_sha256": "355e841bc345b99b438e74435dd10966571bbedfd69fc170a9eae36202faf610"
   },
   "gpui_macos": {
     "url": "https://github.com/zed-industries/zed.git",

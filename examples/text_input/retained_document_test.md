@@ -105,3 +105,11 @@ fiber. A new reader receives the next explicit observation at the same source
 revision. The old reply returns `Stale_request`, while the replacement is
 admitted once. Disabling the feature stops delivery and the complete document
 snapshot stays identical. The fixture prints `GPUIO_EDITOR_ASSISTANCE_OK`.
+
+## Visible caret and range anchors
+
+`exercise_anchors` explicitly focuses the first retained editor and reads its
+native caret and source range without fetching another source snapshot. The
+caret has zero width. A parked Eio reader observes a moved caret at the same
+source revision and a competing reader receives `Busy`. The fixture restores the
+original directed selection and prints `GPUIO_EDITOR_ANCHORS_OK`.

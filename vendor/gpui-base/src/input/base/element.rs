@@ -1939,6 +1939,8 @@ impl<M: InputModeKind> Element for TextElement<M> {
             source_revision: state.bridge_revision(),
             masked: state.masked,
             range_origin: Point::default(),
+            anchor_clip: None,
+            anchor_window_viewport: Default::default(),
             visible_range,
             visible_buffer_lines,
             visible_line_byte_offsets,
@@ -2676,6 +2678,18 @@ impl<M: InputModeKind> Element for TextElement<M> {
             });
         }
 
+        let anchor_window_viewport = window.viewport_size();
+        let anchor_clip = (window.element_opacity() > 0.0).then(|| {
+            let left = input_bounds.left() + prepaint.last_layout.line_number_width;
+            let text_bounds = Bounds::new(
+                point(left, input_bounds.top()),
+                size(
+                    (input_bounds.right() - left).max(px(0.)),
+                    input_bounds.size.height,
+                ),
+            );
+            window.content_mask().bounds.intersect(&text_bounds)
+        });
         self.state.update(cx, |state, cx| {
             let geometry_changed = state.last_bounds != Some(bounds)
                 || state.input_bounds != input_bounds
@@ -2686,6 +2700,8 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 });
             let mut layout = prepaint.last_layout.clone();
             layout.range_origin = origin + point(scroll_offset, px(0.));
+            layout.anchor_clip = anchor_clip;
+            layout.anchor_window_viewport = anchor_window_viewport;
             state.last_layout = Some(layout);
             state.last_layout_scroll_offset = prepaint.cursor_scroll_offset;
             state.last_bounds = Some(bounds);
