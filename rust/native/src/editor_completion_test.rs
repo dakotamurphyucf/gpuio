@@ -127,17 +127,19 @@ fn completion_acceptance_uses_the_atomic_edit_and_keeps_native_focus() {
     });
     assert_eq!(f.state().0, before.0);
 
-    let current = f.observe_completion();
     let before = f.state();
-    assert_eq!(f.present(&current, vec![candidate("é", (4, 4))]), Ok(ACK));
-    f.paint();
-    f.keys("enter");
-    assert!(!f.completion_open());
-    assert_eq!(
-        f.state(),
-        before,
-        "no edit or selection can survive invalid output"
-    );
+    for key in ["enter", "tab"] {
+        let current = f.observe_completion();
+        assert_eq!(f.present(&current, vec![candidate("é", (4, 4))]), Ok(ACK));
+        f.paint();
+        f.keys(key);
+        assert!(!f.completion_open());
+        assert_eq!(
+            f.state(),
+            before,
+            "refused completion preserves text, selection and undo without indenting"
+        );
+    }
     let current = f.observe_completion();
     assert_eq!(
         f.present(&current, vec![candidate("café", (8, 8))]),

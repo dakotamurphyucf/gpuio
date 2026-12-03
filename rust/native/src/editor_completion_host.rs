@@ -221,17 +221,17 @@ impl View {
             }
             "enter" | "tab" => {
                 let popup = active.popup.borrow();
-                let bounds = popup.popup_bounds.get();
-                if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
-                    return false;
-                }
                 let id = popup.navigation.active.clone();
+                if key.key == "tab" {
+                    let bounds = popup.popup_bounds.get();
+                    if id.is_none() || bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+                        return false;
+                    }
+                }
                 let ticket = active.ticket.clone();
                 drop(popup);
-                let accepted =
-                    id.is_some_and(|id| self.accept_completion(&ticket, &id, window, cx));
-                if !accepted && key.key == "tab" {
-                    return false;
+                if let Some(id) = id {
+                    self.accept_completion(&ticket, &id, window, cx);
                 }
             }
             "escape" => self.completion = None,
@@ -249,36 +249,31 @@ impl View {
         id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         let Some(active) = self
             .completion
             .as_ref()
             .filter(|offer| &offer.ticket == ticket)
         else {
-            return false;
+            return;
         };
         let position = self.completion_position(active, window, cx);
         let active = self.completion.take().expect("matching offer");
-        let accepted = if let Some((revision, _)) = position
+        if let Some((revision, _)) = position
             && let Ok(index) = id.parse::<usize>()
             && let Some(described) = active.candidates.into_iter().nth(index)
             && let Some(editor) = self.editors.get(&ticket.node)
         {
-            // The atomic editor path validates the output selection and edit together.
+            // Validation failure leaves the document, selection and undo unchanged.
             let candidate = described.candidate;
-            editor
-                .document_edit(
-                    revision,
-                    vec![candidate.edit],
-                    candidate.selection,
-                    window,
-                    cx,
-                )
-                .is_ok()
-        } else {
-            false
-        };
+            let _ = editor.document_edit(
+                revision,
+                vec![candidate.edit],
+                candidate.selection,
+                window,
+                cx,
+            );
+        }
         cx.notify();
-        accepted
     }
 }

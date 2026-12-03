@@ -120,12 +120,17 @@ pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
     let option_state = state.clone();
     let scroll = state.borrow().scroll.clone();
     let count = config.items.len();
+    let has_heading = details.is_some();
+    let heading_height = if has_heading { px(23.) } else { px(0.) };
     #[cfg(feature = "native-tests")]
     let rendered = state.borrow().rendered_options.clone();
     let option_appearance = appearance.clone();
     let list_height = px((count.clamp(1, appearance.max_visible_rows as usize) as f64
         * appearance.row_height) as f32)
-    .min((crate::window_frame::content_bounds(window).size.height - px(18.)).max(px(1.)));
+    .min(
+        (crate::window_frame::content_bounds(window).size.height - px(18.) - heading_height)
+            .max(px(1.)),
+    );
     let list = gpui::uniform_list("options", count, move |range, window, cx| {
         #[cfg(feature = "native-tests")]
         rendered.set(range.len());
@@ -338,6 +343,18 @@ pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
                 outside_state.borrow_mut().open = false;
                 cx.notify(owner);
             }
+        })
+        .when(has_heading, |popup| {
+            popup.child(
+                div()
+                    .h(heading_height)
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .text_size(px(11.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(gpui::SharedString::from(config.label.clone())),
+            )
         })
         .child(if count == 0 {
             let mut empty = div()
