@@ -5106,3 +5106,133 @@
          }));
          platform_window.on_request_frame(Box::new({
              let mut cx = cx.to_async();
+--- a/src/app/async_context.rs
++++ b/src/app/async_context.rs
+@@ -8,7 +8,7 @@ use anyhow::{Context as _, bail};
+ use derive_more::{Deref, DerefMut};
+ use futures::channel::oneshot;
+ use futures::future::FutureExt;
+-use std::{future::Future, rc::Weak};
++use std::{future::Future, rc::Weak, time::Duration};
+ 
+ use super::{Context, WeakEntity};
+ 
+@@ -27,21 +27,47 @@ pub struct AsyncApp {
+ 
+ impl AsyncApp {
+     pub(crate) fn platform_window_closed(&self, id: WindowId) {
+-        let Some(app) = self.app.upgrade() else {
++        if self.try_platform_window_closed(id) {
+             return;
++        }
++
++        // Native close may arrive inside an App or Window update. The platform
++        // closes once; keep its notification until the app returns from that
++        // update, including when a nested native run loop is still active.
++        let app = self.clone();
++        self.foreground_executor
++            .spawn(async move {
++                while !app.try_platform_window_closed(id) {
++                    app.background_executor
++                        .timer(Duration::from_millis(10))
++                        .await;
++                }
++            })
++            .detach();
++    }
++
++    fn try_platform_window_closed(&self, id: WindowId) -> bool {
++        let Some(app) = self.app.upgrade() else {
++            return true;
+         };
+         let Ok(mut app) = app.try_borrow_mut() else {
+-            return;
++            return false;
+         };
+-        // Programmatic removal can trigger the native close callback after the
+-        // window's slot has already been retired. Treat that as an expected
+-        // notification and avoid constructing an error during native teardown.
+-        if !app.quitting && app.windows.get(id).is_some_and(Option::is_some) {
+-            let _ = app.update_window_id(id, |_, window, _| window.remove_window());
++        if !app.quitting {
++            match app.windows.get(id) {
++                Some(Some(_)) => {
++                    let _ = app.update_window_id(id, |_, window, _| window.remove_window());
++                }
++                Some(None) => return false,
++                // Programmatic removal can reach the native close callback
++                // after the GPUI slot has retired. No window update is needed.
++                None => {}
++            }
+         }
+         app.update(|app| {
+             SystemWindowTabController::remove_tab(app, id);
+         });
++        true
+     }
+ 
+     fn app(&self) -> std::rc::Rc<AppCell> {
+--- a/src/app/test_context.rs
++++ b/src/app/test_context.rs
+@@ -779,6 +779,18 @@ pub struct VisualTestContext {
+ }
+ 
+ impl VisualTestContext {
++    /// Deliver the one-shot native close callback inside a window update.
++    pub fn simulate_platform_close_during_update(
++        &mut self,
++        update: impl FnOnce(&mut Window, &mut App),
++    ) {
++        let platform = self.cx.test_window(self.window);
++        self.update(|window, app| {
++            update(window, app);
++            platform.simulate_platform_close();
++        });
++    }
++
+     /// Deliver a simulated native appearance notification without an OS window.
+     /// The ordinary deferred platform callback updates observers; run until parked
+     /// before inspecting the resulting snapshot.
+--- a/src/platform/test/window.rs
++++ b/src/platform/test/window.rs
+@@ -31,6 +31,7 @@ pub(crate) struct TestWindowState {
+     sprite_atlas: Arc<dyn PlatformAtlas>,
+     renderer: Option<Box<dyn PlatformHeadlessRenderer>>,
+     pub(crate) should_close_handler: Option<Box<dyn FnMut() -> bool>>,
++    close_callback: Option<Box<dyn FnOnce()>>,
+     hit_test_window_control_callback: Option<Box<dyn FnMut() -> Option<WindowControlArea>>>,
+     input_callback: Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
+     active_status_change_callback: Option<Box<dyn FnMut(bool)>>,
+@@ -104,6 +105,7 @@ impl TestWindow {
+             edited: false,
+             document_path: None,
+             should_close_handler: None,
++            close_callback: None,
+             hit_test_window_control_callback: None,
+             input_callback: None,
+             active_status_change_callback: None,
+@@ -134,6 +136,13 @@ impl TestWindow {
+             a11y_update: None,
+         })))
+     }
++    pub(crate) fn simulate_platform_close(&self) {
++        let callback = self.0.lock().close_callback.take();
++        if let Some(callback) = callback {
++            callback();
++        }
++    }
++
+     pub fn simulate_scheduled_frame(&self) -> bool {
+         let callback = {
+             let mut state = self.0.lock();
+@@ -536,7 +545,9 @@ impl PlatformWindow for TestWindow {
+         self.0.lock().should_close_handler = Some(callback);
+     }
+ 
+-    fn on_close(&self, _callback: Box<dyn FnOnce()>) {}
++    fn on_close(&self, callback: Box<dyn FnOnce()>) {
++        self.0.lock().close_callback = Some(callback);
++    }
+ 
+     fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
+         self.0.lock().hit_test_window_control_callback = Some(callback);

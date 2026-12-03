@@ -92,7 +92,7 @@
     "commit": "a57ba9b17c433ea1ebfdec8f649f4fa5a402d03b",
     "version": "0.2.2",
     "archive_sha256": "10c9f20251c4ed9427db19456c6f8987ffd00bf7ef82df11edc6c75b13ff9fa2",
-    "patch_sha256": "52e16a90ebe2e5050fae57fce12d0a8d08e812fbe6b656794b07a214974a52b5"
+    "patch_sha256": "b0bc8ae94ea8851553de0ce99c2dd988b6aaac04c10f1122f1838389571f99ef"
   },
   "gpui_macos": {
     "url": "https://github.com/zed-industries/zed.git",

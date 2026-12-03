@@ -779,6 +779,18 @@ pub struct VisualTestContext {
 }
 
 impl VisualTestContext {
+    /// Deliver the one-shot native close callback inside a window update.
+    pub fn simulate_platform_close_during_update(
+        &mut self,
+        update: impl FnOnce(&mut Window, &mut App),
+    ) {
+        let platform = self.cx.test_window(self.window);
+        self.update(|window, app| {
+            update(window, app);
+            platform.simulate_platform_close();
+        });
+    }
+
     /// Deliver a simulated native appearance notification without an OS window.
     /// The ordinary deferred platform callback updates observers; run until parked
     /// before inspecting the resulting snapshot.

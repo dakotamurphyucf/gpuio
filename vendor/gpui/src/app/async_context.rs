@@ -8,7 +8,7 @@ use anyhow::{Context as _, bail};
 use derive_more::{Deref, DerefMut};
 use futures::channel::oneshot;
 use futures::future::FutureExt;
-use std::{future::Future, rc::Weak};
+use std::{future::Future, rc::Weak, time::Duration};
 
 use super::{Context, WeakEntity};
 
@@ -27,21 +27,47 @@ pub struct AsyncApp {
 
 impl AsyncApp {
     pub(crate) fn platform_window_closed(&self, id: WindowId) {
-        let Some(app) = self.app.upgrade() else {
+        if self.try_platform_window_closed(id) {
             return;
+        }
+
+        // Native close may arrive inside an App or Window update. The platform
+        // closes once; keep its notification until the app returns from that
+        // update, including when a nested native run loop is still active.
+        let app = self.clone();
+        self.foreground_executor
+            .spawn(async move {
+                while !app.try_platform_window_closed(id) {
+                    app.background_executor
+                        .timer(Duration::from_millis(10))
+                        .await;
+                }
+            })
+            .detach();
+    }
+
+    fn try_platform_window_closed(&self, id: WindowId) -> bool {
+        let Some(app) = self.app.upgrade() else {
+            return true;
         };
         let Ok(mut app) = app.try_borrow_mut() else {
-            return;
+            return false;
         };
-        // Programmatic removal can trigger the native close callback after the
-        // window's slot has already been retired. Treat that as an expected
-        // notification and avoid constructing an error during native teardown.
-        if !app.quitting && app.windows.get(id).is_some_and(Option::is_some) {
-            let _ = app.update_window_id(id, |_, window, _| window.remove_window());
+        if !app.quitting {
+            match app.windows.get(id) {
+                Some(Some(_)) => {
+                    let _ = app.update_window_id(id, |_, window, _| window.remove_window());
+                }
+                Some(None) => return false,
+                // Programmatic removal can reach the native close callback
+                // after the GPUI slot has retired. No window update is needed.
+                None => {}
+            }
         }
         app.update(|app| {
             SystemWindowTabController::remove_tab(app, id);
         });
+        true
     }
 
     fn app(&self) -> std::rc::Rc<AppCell> {

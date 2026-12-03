@@ -95,3 +95,57 @@ fn native_policy_is_observed_and_unsupported_commands_never_call_the_platform() 
     draw(&mut cx);
     assert!(transport.mailbox.lock().unwrap().drain(128).is_empty());
 }
+
+#[test]
+fn platform_close_during_window_update_retires_the_exact_window_and_tab() {
+    use gpui::{AnyWindowHandle, IntoElement, Render, SystemWindowTab, SystemWindowTabController};
+    use std::cell::Cell;
+
+    struct Empty;
+
+    impl Render for Empty {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            gpui::div()
+        }
+    }
+
+    for remove_inside_update in [false, true] {
+        let mut app = TestAppContext::single();
+        let closing: AnyWindowHandle = app.add_window(|_, _| Empty).into();
+        let survivor: AnyWindowHandle = app.add_window(|_, _| Empty).into();
+        let closing_id = closing.window_id();
+        let survivor_id = survivor.window_id();
+        let notifications = Rc::new(Cell::new(0));
+        let _subscription = app.update(|cx| {
+            SystemWindowTabController::add_tab(
+                cx,
+                closing_id,
+                vec![
+                    SystemWindowTab::new("Closing".into(), closing),
+                    SystemWindowTab::new("Survivor".into(), survivor),
+                ],
+            );
+            let notifications = notifications.clone();
+            cx.on_window_closed(move |_, id| {
+                assert_eq!(id, closing_id);
+                notifications.set(notifications.get() + 1);
+            })
+        });
+
+        let mut cx = VisualTestContext::from_window(closing, &app);
+        cx.simulate_platform_close_during_update(|window, _| {
+            if remove_inside_update {
+                window.remove_window();
+            }
+        });
+        assert_eq!(notifications.get(), usize::from(remove_inside_update));
+        app.run_until_parked();
+        assert_eq!(notifications.get(), 1);
+        app.read(|cx| {
+            assert_eq!(cx.windows(), vec![survivor]);
+            let tabs = cx.global::<SystemWindowTabController>();
+            assert!(tabs.tabs(closing_id).is_none());
+            assert_eq!(tabs.tabs(survivor_id).unwrap().len(), 1);
+        });
+    }
+}

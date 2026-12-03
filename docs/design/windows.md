@@ -130,9 +130,10 @@ never calls OCaml or borrows GPUI from the OS decision callback.
 
 A programmatic window close can produce a second native notification after its
 GPUI window slot has retired. The vendored GPUI callback checks that the exact
-slot is live before attempting a window update and still removes its system tab
-entry. The existing macOS retained-editor smoke enables Rust library backtraces
-to cover this teardown path.
+slot is live before attempting a window update. A native close that arrives
+during an application or window update is delivered after that update, with
+the same system tab cleanup as a close outside an update. The existing macOS
+retained-editor smoke enables Rust library backtraces to cover teardown.
 
 `App.window_capabilities` explicitly reports that macOS supports this native
 quit decision. Linux application/menu commands can request asynchronous quit;
