@@ -907,6 +907,79 @@ fn palette_tab_order_follows_header_query_and_footer() {
     });
 }
 
+#[test]
+fn palette_query_chrome_retains_input_and_puts_close_before_footer() {
+    let mut app = TestAppContext::single();
+    let (owner, mut cx, _reader) = mount_extra(&mut app, content_operations());
+    let input = owner.read_with(&cx, |view, _| view.palettes[&id(1)].query.clone());
+    query(&owner, &mut cx, "run");
+    let mut chrome = (13..17)
+        .map(|slot| Op::Create(id(slot), Kind::Container, "".into(), None))
+        .collect::<Vec<_>>();
+    chrome.extend([
+        Op::Create(id(17), Kind::Text, "Search".into(), None),
+        Op::Create(
+            id(18),
+            Kind::Button,
+            "Close query".into(),
+            Some(HandlerId::from_parts(18, 1).unwrap()),
+        ),
+        Op::SetStyle(
+            id(15),
+            vec![
+                Style::Fields(vec![Field::MinHeight(Length::Px(44.))]),
+                Style::State(1, vec![Field::BorderColor(Color::Rgba(0xc6abffff))]),
+            ],
+        ),
+        Op::Splice(id(14), 0, 0, vec![id(17)]),
+        Op::Splice(id(16), 0, 0, vec![id(18)]),
+        Op::Splice(id(13), 0, 0, vec![id(14), id(15), id(16)]),
+        Op::Splice(id(1), 6, 0, vec![id(13)]),
+    ]);
+    apply(&owner, &mut cx, chrome);
+    cx.update(|w, cx| {
+        owner.read_with(cx, |view, cx| {
+            let query = &view.palettes[&id(1)].query;
+            assert_eq!(query.entity_id(), input.entity_id());
+            assert_eq!(query.read(cx).value(), "run");
+            assert!(query.read(cx).focus_handle(cx).is_focused(w));
+        });
+    });
+    cx.simulate_keystrokes("tab");
+    draw(&mut cx);
+    cx.update(|w, cx| {
+        owner.read_with(cx, |view, cx| {
+            assert_eq!(view.focus.borrow().focused_node(w, cx), Some(id(18)));
+        });
+    });
+    cx.simulate_keystrokes("shift-tab");
+    draw(&mut cx);
+    cx.update(|w, cx| {
+        assert!(input.read(cx).focus_handle(cx).is_focused(w));
+        input.update(cx, |query, cx| {
+            query.replace_and_mark_text_in_range(None, "λ", Some(0..1), w, cx)
+        });
+    });
+    draw(&mut cx);
+    owner.read_with(&cx, |view, cx| assert!(view.palettes[&id(1)].composing(cx)));
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("escape").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    draw(&mut cx);
+    owner.read_with(&cx, |view, cx| {
+        assert!(!view.palettes[&id(1)].composing(cx));
+        assert!(!view.palettes[&id(1)].closed);
+    });
+    apply(
+        &owner,
+        &mut cx,
+        vec![Op::SetPaletteOptions(id(1), Some(options(false)))],
+    );
+    owner.read_with(&cx, |view, _| assert!(!view.focus.borrow().visible(id(18))));
+}
+
 fn observations(
     owner: &Entity<View>,
     cx: &VisualTestContext,

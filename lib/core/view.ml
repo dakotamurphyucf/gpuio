@@ -3508,7 +3508,55 @@ let command_palette
   }
 ;;
 
-let with_palette_content t ?header ?footer ?empty ~items () =
+type 'action palette_query_chrome =
+  { leading : 'action t option
+  ; trailing : 'action t option
+  ; row_style : Style.t
+  ; field_style : Style.t
+  }
+
+let palette_query_chrome
+      ?leading
+      ?trailing
+      ?(row_style = Style.empty)
+      ?(field_style = Style.empty)
+      ()
+  =
+  let open Or_error.Let_syntax in
+  let surface : Style.Property.Name.t list =
+    [ Padding_top
+    ; Padding_right
+    ; Padding_bottom
+    ; Padding_left
+    ; Background
+    ; Border_color
+    ; Border_top_width
+    ; Border_right_width
+    ; Border_bottom_width
+    ; Border_left_width
+    ; Top_left_radius
+    ; Top_right_radius
+    ; Bottom_left_radius
+    ; Bottom_right_radius
+    ]
+  in
+  let%bind () = validate_control_labels (Option.to_list leading) in
+  let%bind () =
+    Style.Expert.validate_scope
+      row_style
+      ~states:[ Base ]
+      ~properties:(Row_gap :: Column_gap :: surface)
+  in
+  let%map () =
+    Style.Expert.validate_scope
+      field_style
+      ~states:[ Base; Focused ]
+      ~properties:([ Min_height; Foreground; Font_size; Font_weight ] @ surface)
+  in
+  { leading; trailing; row_style; field_style }
+;;
+
+let with_palette_content t ?header ?footer ?empty ?query_chrome ~items () =
   let open Or_error.Let_syntax in
   match t.kind, t.palette with
   | Command_palette, Some palette ->
@@ -3542,6 +3590,7 @@ let with_palette_content t ?header ?footer ?empty ~items () =
         && Option.is_none header
         && Option.is_none footer
         && Option.is_none empty
+        && Option.is_none query_chrome
       then []
       else
         [ slot "palette-content" "header" header
@@ -3549,6 +3598,21 @@ let with_palette_content t ?header ?footer ?empty ~items () =
         ; slot "palette-content" "empty" empty
         ]
         @ rows
+        @ Option.to_list
+            (Option.map
+               query_chrome
+               ~f:(fun { leading; trailing; row_style; field_style } ->
+                 let field = slot "palette-query-chrome" "field" None in
+                 { (container
+                      []
+                      [ slot "palette-query-chrome" "leading" leading
+                      ; { field with style = field_style }
+                      ; slot "palette-query-chrome" "trailing" trailing
+                      ])
+                   with
+                   style = row_style
+                 ; structural_key = Some ("palette-content", "query-chrome")
+                 }))
     in
     let rec budget count = function
       | [] -> Ok ()

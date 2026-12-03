@@ -2216,10 +2216,9 @@ impl Plan<'_> {
         {
             return Err(ErrorCode::InvalidTree);
         }
-        let structural = |node: &Node| {
+        let structural_container = |node: &Node| {
             node.kind == Kind::Container
                 && node.text.is_empty()
-                && node.style.is_empty()
                 && node.handler.is_none()
                 && node.hover_handler.is_none()
                 && node.accessibility.is_none()
@@ -2241,19 +2240,50 @@ impl Plan<'_> {
                 && node.reveal.is_none()
                 && node.choice_appearance.is_none()
         };
-        if let Some(palette) = &root.palette
+        let structural = |node: &Node| structural_container(node) && node.style.is_empty();
+        let mut query_leading = None;
+        let palette_children = if let Some(palette) = &root.palette
             && !root.children.is_empty()
         {
-            if root.children.len() != 3 + palette.commands.len() {
+            let slot_count = 3 + palette.commands.len();
+            if !matches!(root.children.len().checked_sub(slot_count), Some(0 | 1)) {
                 return Err(ErrorCode::InvalidTree);
             }
-            for id in root.children.iter() {
+            let (content, extension) = root.children.split_at(slot_count);
+            for id in content {
                 let slot = self.node(*id)?;
                 if !structural(slot) || slot.children.len() > 1 {
                     return Err(ErrorCode::InvalidTree);
                 }
             }
-        }
+            if let Some(chrome) = extension.first() {
+                let chrome = self.node(*chrome)?;
+                let [leading, field, trailing] = &chrome.children[..] else {
+                    return Err(ErrorCode::InvalidTree);
+                };
+                let (leading, field, trailing) = (
+                    self.node(*leading)?,
+                    self.node(*field)?,
+                    self.node(*trailing)?,
+                );
+                if !structural_container(chrome)
+                    || !palette_query_style(&chrome.style, false)
+                    || !structural(leading)
+                    || leading.children.len() > 1
+                    || !structural_container(field)
+                    || !field.children.is_empty()
+                    || !palette_query_style(&field.style, true)
+                    || !structural(trailing)
+                    || trailing.children.len() > 1
+                {
+                    return Err(ErrorCode::InvalidTree);
+                }
+                query_leading = leading.children.first().copied();
+            }
+            Some(content)
+        } else {
+            None
+        };
         let menu_children = if let Some(menu) = &root.menu {
             let slots = &root.children[usize::from(menu.presentation.is_context())..];
             if !slots.is_empty() {
@@ -2317,7 +2347,7 @@ impl Plan<'_> {
                 }
             }
         }
-        let logical_children = if let Some(slots) = menu_children {
+        let logical_children = if let Some(slots) = menu_children.or(palette_children) {
             slots
         } else if root.tab_trailing {
             let config = root.choice.as_ref().ok_or(ErrorCode::InvalidTree)?;
@@ -2429,6 +2459,7 @@ impl Plan<'_> {
                 .map(|id| (*id, 1))
                 .collect()
         };
+        pending.extend(query_leading.map(|id| (id, 2)));
         let mut count = 0;
         while let Some((id, depth)) = pending.pop() {
             count += 1;
@@ -4413,6 +4444,38 @@ fn validate_text(text: &str) -> Result<(), ErrorCode> {
     } else {
         Ok(())
     }
+}
+
+fn palette_query_style(style: &[Style], field: bool) -> bool {
+    style.iter().all(|style| {
+        let fields = match style {
+            Style::Fields(fields) => fields,
+            Style::State(1, fields) if field => fields,
+            _ => return false,
+        };
+        fields.iter().all(|property| match property {
+            Field::PaddingTop(_)
+            | Field::PaddingRight(_)
+            | Field::PaddingBottom(_)
+            | Field::PaddingLeft(_)
+            | Field::Background(_)
+            | Field::BorderColor(_)
+            | Field::BorderTopWidth(_)
+            | Field::BorderRightWidth(_)
+            | Field::BorderBottomWidth(_)
+            | Field::BorderLeftWidth(_)
+            | Field::TopLeftRadius(_)
+            | Field::TopRightRadius(_)
+            | Field::BottomLeftRadius(_)
+            | Field::BottomRightRadius(_) => true,
+            Field::MinHeight(_)
+            | Field::Foreground(_)
+            | Field::FontSize(_)
+            | Field::FontWeight(_) => field,
+            Field::RowGap(_) | Field::ColumnGap(_) => !field,
+            _ => false,
+        })
+    })
 }
 
 pub fn validate_style(style: &[Style]) -> Result<(), ErrorCode> {

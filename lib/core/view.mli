@@ -293,12 +293,28 @@ val command_palette
   -> unit
   -> 'action t
 
+(** Inline content for the native palette query. The leading view is passive.
+    The trailing view follows the editable query in the keyboard order.
+    Row styles support base padding, gaps, and surface decoration. Field styles
+    support base padding, minimum height, text appearance, surface decoration,
+    and a Focused surface refinement driven by the query's own focus. *)
+type 'action palette_query_chrome
+
+val palette_query_chrome
+  :  ?leading:'action t
+  -> ?trailing:'action t
+  -> ?row_style:Style.t
+  -> ?field_style:Style.t
+  -> unit
+  -> 'action palette_query_chrome Core.Or_error.t
+
 (** Add ordinary interactive header/footer/empty views and passive command-row
     content to a direct palette. Row content is keyed by known unique command
     IDs; the native row retains its registry name, action and keyboard ownership.
     Rows may have different measured heights. Filtered rows and an inactive empty
     view cannot receive input. Header/footer controls retain ordinary focus/key
     behavior; an unhandled Escape dismisses the palette after child handling.
+    Query chrome appears beside the same native query when search is visible.
     Query editing and the captured document target remain native-owned.
     All slots together are limited to 4096 nodes and 128 levels. Calling this
     again replaces all content; absent slots use the built-in presentation. *)
@@ -307,6 +323,7 @@ val with_palette_content
   -> ?header:'action t
   -> ?footer:'action t
   -> ?empty:'action t
+  -> ?query_chrome:'action palette_query_chrome
   -> items:(Command.Id.t * 'action t) list
   -> unit
   -> 'action t Core.Or_error.t

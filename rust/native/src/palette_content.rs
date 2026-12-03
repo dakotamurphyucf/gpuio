@@ -3,6 +3,19 @@ use super::*;
 pub(super) type RowContent =
     Rc<dyn Fn(usize, bool, &mut Window, &mut App) -> Option<gpui::AnyElement>>;
 
+pub(super) struct QueryChrome {
+    pub row_style: Arc<[Style]>,
+    pub field_style: Arc<[Style]>,
+    pub leading: Option<gpui::AnyElement>,
+    pub trailing: Option<gpui::AnyElement>,
+}
+
+fn query_chrome_slot(node: &crate::tree::Node) -> Option<NodeId> {
+    node.children
+        .get(3 + node.palette.as_ref()?.commands.len())
+        .copied()
+}
+
 impl View {
     pub(in crate::host) fn hidden_palette_content(&self) -> Vec<NodeId> {
         let session = self.session.borrow();
@@ -20,6 +33,11 @@ impl View {
             if !state.rows.is_empty() || state.loading {
                 hidden.push(node.children[2]);
             }
+            if !state.searchable()
+                && let Some(chrome) = query_chrome_slot(node)
+            {
+                hidden.push(chrome);
+            }
             let matched = state
                 .rows
                 .iter()
@@ -32,6 +50,30 @@ impl View {
             }
         }
         hidden
+    }
+
+    pub(super) fn palette_query_chrome(
+        &mut self,
+        node: &crate::tree::Node,
+        interaction: Interaction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<QueryChrome> {
+        let shared = self.session.clone();
+        let session = shared.borrow();
+        let tree = session.tree(self.id)?;
+        let row = tree.get(query_chrome_slot(node)?)?;
+        let [leading, field, trailing] = &row.children[..] else {
+            return None;
+        };
+        let leading = tree.get(*leading)?.children.first().copied();
+        let trailing = tree.get(*trailing)?.children.first().copied();
+        Some(QueryChrome {
+            row_style: row.style.clone(),
+            field_style: tree.get(*field)?.style.clone(),
+            leading: leading.map(|id| self.control_label(tree, id, interaction, false, window, cx)),
+            trailing: trailing.map(|id| self.element(tree, id, interaction, window, cx)),
+        })
     }
 
     pub(super) fn palette_slot(

@@ -1189,8 +1189,49 @@ impl View {
         if let Some(header) = self.palette_slot(node, 0, interaction, window, cx) {
             panel = panel.child(header);
         }
+        let mut chrome = searchable
+            .then(|| self.palette_query_chrome(node, interaction, window, cx))
+            .flatten();
+        let has_query_chrome = chrome.is_some();
         let mut search_row = div().flex().items_center().gap(px(8.)).w_full();
-        if searchable {
+        if let Some(chrome) = &mut chrome {
+            let field_gate = gate.clone();
+            let field_focus = query_focus.clone();
+            let field = div()
+                .id("palette-query-field")
+                .relative()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .child(div().min_w_0().w_full().child(query.clone()))
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            field_gate.borrow_mut().record(
+                                id,
+                                field_focus.clone(),
+                                true,
+                                field_focus.is_focused(window),
+                                bounds,
+                            );
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                );
+            let (mut field, [focused, ..]) =
+                super::apply_styles(field, &chrome.field_style, interaction, false);
+            if query_focus.is_focused(window)
+                && let Some(focused) = focused
+            {
+                gpui::Refineable::refine(field.style(), &focused);
+            }
+            search_row = search_row.children(chrome.leading.take()).child(field);
+        } else if searchable {
             search_row = search_row.child(div().flex_1().min_w_0().child(query.clone()));
         }
         if loading {
@@ -1220,23 +1261,34 @@ impl View {
                 search_row = search_row.child("Loading commands");
             }
         }
-        if searchable || loading {
+        if let Some(chrome) = chrome {
+            let (search_row, _) = super::apply_styles(
+                search_row.id("palette-query-row").children(chrome.trailing),
+                &chrome.row_style,
+                interaction,
+                false,
+            );
+            panel = panel.child(search_row);
+        } else if searchable || loading {
             panel = panel.child(search_row);
         }
-        // Record the private query at its visual position so ordinary Tab
-        // traversal follows header -> query -> empty/footer controls.
+        // The legacy query is the last focus target before the results. The
+        // styled field records its own target before the trailing control.
+        // Panel bounds remain the outside-pointer and scroll boundary.
         panel = panel
             .child(
                 canvas(
                     move |rect, _, _| bounds.set(rect),
                     move |bounds, _, window, _| {
-                        gate.borrow_mut().record(
-                            id,
-                            record_focus.clone(),
-                            true,
-                            record_focus.is_focused(window),
-                            bounds,
-                        );
+                        if !has_query_chrome {
+                            gate.borrow_mut().record(
+                                id,
+                                record_focus.clone(),
+                                true,
+                                record_focus.is_focused(window),
+                                bounds,
+                            );
+                        }
                         if embedded {
                             // Registered before the list paints: capture reads
                             // each event's starting offset; bubble runs after

@@ -11,6 +11,7 @@ module Settings = Settings_panel
 module View = struct
   type t = unit Bonsai.Effect.t Gpuio.View.t
   type toast = unit Bonsai.Effect.t Gpuio.View.toast
+  type palette_query_chrome = unit Bonsai.Effect.t Gpuio.View.palette_query_chrome
 
   let with_hover = Gpuio.View.with_hover
   let with_key = Gpuio.View.with_key
@@ -274,6 +275,7 @@ module View = struct
   let progress = Gpuio.View.progress
   let progress_circle = Gpuio.View.progress_circle
   let command_palette = Gpuio.View.command_palette
+  let palette_query_chrome = Gpuio.View.palette_query_chrome
   let with_palette_content = Gpuio.View.with_palette_content
   let split_button = Gpuio.View.split_button
   let menu_button = Gpuio.View.menu_button
