@@ -1683,13 +1683,8 @@ impl Window {
 
         platform_window.on_close(Box::new({
             let window_id = handle.window_id();
-            let mut cx = cx.to_async();
-            move || {
-                let _ = handle.update(&mut cx, |_, window, _| window.remove_window());
-                let _ = cx.update(|cx| {
-                    SystemWindowTabController::remove_tab(cx, window_id);
-                });
-            }
+            let cx = cx.to_async();
+            move || cx.platform_window_closed(window_id)
         }));
         platform_window.on_request_frame(Box::new({
             let mut cx = cx.to_async();

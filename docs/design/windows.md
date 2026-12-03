@@ -128,6 +128,12 @@ path so `App.run` returns. The adapter inherits GPUI's other delegate methods,
 holds the delegate alive, and restores its original class during cleanup. It
 never calls OCaml or borrows GPUI from the OS decision callback.
 
+A programmatic window close can produce a second native notification after its
+GPUI window slot has retired. The vendored GPUI callback checks that the exact
+slot is live before attempting a window update and still removes its system tab
+entry. The existing macOS retained-editor smoke enables Rust library backtraces
+to cover this teardown path.
+
 `App.window_capabilities` explicitly reports that macOS supports this native
 quit decision. Linux application/menu commands can request asynchronous quit;
 termination of the compositor/event loop is not presented as vetoable. OS

@@ -1,8 +1,8 @@
 use crate::{
     AnyView, AnyWindowHandle, App, AppCell, AppContext, BackgroundExecutor, BorrowAppContext,
     Entity, EntityId, EventEmitter, Focusable, ForegroundExecutor, Global, GpuiBorrow,
-    PromptButton, PromptLevel, Render, Reservation, Result, Subscription, Task, VisualContext,
-    Window, WindowHandle,
+    PromptButton, PromptLevel, Render, Reservation, Result, Subscription, SystemWindowTabController,
+    Task, VisualContext, Window, WindowHandle, WindowId,
 };
 use anyhow::{Context as _, bail};
 use derive_more::{Deref, DerefMut};
@@ -26,6 +26,24 @@ pub struct AsyncApp {
 }
 
 impl AsyncApp {
+    pub(crate) fn platform_window_closed(&self, id: WindowId) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let Ok(mut app) = app.try_borrow_mut() else {
+            return;
+        };
+        // Programmatic removal can trigger the native close callback after the
+        // window's slot has already been retired. Treat that as an expected
+        // notification and avoid constructing an error during native teardown.
+        if !app.quitting && app.windows.get(id).is_some_and(Option::is_some) {
+            let _ = app.update_window_id(id, |_, window, _| window.remove_window());
+        }
+        app.update(|app| {
+            SystemWindowTabController::remove_tab(app, id);
+        });
+    }
+
     fn app(&self) -> std::rc::Rc<AppCell> {
         self.app
             .upgrade()
