@@ -164,15 +164,18 @@ fn editor_information_hover_survives_actual_gap_and_panel_reflow() {
     };
     f.move_information_pointer(point(x, gap_y));
     assert_eq!(f.information_panel(), Some(panel));
-    f.move_information_pointer(point(x, panel.top() + panel.size.height / 2.));
+    let inside_panel = point(x, panel.top() + panel.size.height / 2.);
+    f.move_information_pointer(inside_panel);
     assert_eq!(f.information_panel(), Some(panel));
 
     f.cx.simulate_resize(size(px(224.), px(240.)));
+    f.cx.update(|window, _| assert_eq!(window.mouse_position(), inside_panel));
     f.paint();
     let compact = f
         .information_panel()
         .expect("current panel at the new viewport");
-    assert_ne!(compact, panel);
+    assert!(compact.size.width < panel.size.width);
+    assert!(compact.contains(&inside_panel));
     assert_eq!(
         f.edit(|state, window, cx| (
             state.value().to_string(),
