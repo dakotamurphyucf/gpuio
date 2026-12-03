@@ -910,13 +910,9 @@ fn palette_tab_order_follows_header_query_and_footer() {
 #[test]
 fn palette_query_chrome_retains_input_and_puts_close_before_footer() {
     let mut app = TestAppContext::single();
-    let (owner, mut cx, _reader) = mount_extra(&mut app, content_operations());
-    let input = owner.read_with(&cx, |view, _| view.palettes[&id(1)].query.clone());
-    query(&owner, &mut cx, "run");
-    let mut chrome = (13..17)
-        .map(|slot| Op::Create(id(slot), Kind::Container, "".into(), None))
-        .collect::<Vec<_>>();
-    chrome.extend([
+    let mut operations = content_operations();
+    operations.extend((13..17).map(|slot| Op::Create(id(slot), Kind::Container, "".into(), None)));
+    operations.extend([
         Op::Create(id(17), Kind::Text, "Search".into(), None),
         Op::Create(
             id(18),
@@ -936,7 +932,35 @@ fn palette_query_chrome_retains_input_and_puts_close_before_footer() {
         Op::Splice(id(13), 0, 0, vec![id(14), id(15), id(16)]),
         Op::Splice(id(1), 6, 0, vec![id(13)]),
     ]);
-    apply(&owner, &mut cx, chrome);
+    let (owner, mut cx, _reader) = mount_extra(&mut app, operations);
+    // Deliver the painted scope's normal focus-entry callback on TestPlatform.
+    cx.update(|w, cx| {
+        w.simulate_next_frame(cx);
+    });
+    cx.simulate_a11y_active(true);
+    draw(&mut cx);
+    let tree = cx.a11y_tree().unwrap();
+    let mut query_nodes = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == gpui::accesskit::Role::EditableComboBox);
+    let query_node = query_nodes.next().unwrap().0;
+    assert!(query_nodes.next().is_none());
+    assert_eq!(
+        tree.focus, query_node,
+        "inline query accessibility focus on open"
+    );
+    let input = owner.read_with(&cx, |view, _| view.palettes[&id(1)].query.clone());
+    cx.update(|w, cx| assert!(input.read(cx).focus_handle(cx).is_focused(w)));
+    query(&owner, &mut cx, "run");
+    apply(
+        &owner,
+        &mut cx,
+        vec![Op::SetStyle(
+            id(15),
+            vec![Style::Fields(vec![Field::MinHeight(Length::Px(42.))])],
+        )],
+    );
     cx.update(|w, cx| {
         owner.read_with(cx, |view, cx| {
             let query = &view.palettes[&id(1)].query;
@@ -952,6 +976,15 @@ fn palette_query_chrome_retains_input_and_puts_close_before_footer() {
             assert_eq!(view.focus.borrow().focused_node(w, cx), Some(id(18)));
         });
     });
+    cx.simulate_keystrokes("tab");
+    draw(&mut cx);
+    cx.update(|w, cx| {
+        owner.read_with(cx, |view, cx| {
+            assert_eq!(view.focus.borrow().focused_node(w, cx), Some(id(9)));
+        });
+    });
+    cx.simulate_keystrokes("shift-tab");
+    draw(&mut cx);
     cx.simulate_keystrokes("shift-tab");
     draw(&mut cx);
     cx.update(|w, cx| {
