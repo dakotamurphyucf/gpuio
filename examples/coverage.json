@@ -2728,6 +2728,26 @@
     },
     {
       "sources": [
+        "examples/text_input/editor_completion_test.ml"
+      ],
+      "role": "test-support",
+      "walkthroughs": [
+        "examples/text_input/editor_completion_test.md"
+      ],
+      "review": "reviewed"
+    },
+    {
+      "sources": [
+        "examples/text_input/editor_diagnostics_test.ml"
+      ],
+      "role": "test-support",
+      "walkthroughs": [
+        "examples/text_input/editor_diagnostics_test.md"
+      ],
+      "review": "reviewed"
+    },
+    {
+      "sources": [
         "examples/text_input/main.ml"
       ],
       "role": "application-entry",
