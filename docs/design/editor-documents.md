@@ -370,9 +370,10 @@ permissions, route freshness and activation policy.
 When the user chooses a location, `Editor_document.Navigation_intent.admit`
 consumes the exact current observation of the focused origin. A later caret,
 revision, retained placement or caller-generation change invalidates an old
-request. Admission grants no file or project access. Before activating any
-route, the application still verifies that its own intent and authority are
-current and that the resolved source matches the provider-side version it used.
+request. Finish any asynchronous provider lookup before admitting the choice
+for activation. Admission grants no file or project access. The application
+keeps its route and authority current while the destination mounts. Verify its
+provider-side source version before binding, including after a delayed mount.
 
 Bind the resolved source and intended destination snapshot with
 `Navigation_intent.Destination.bind`. A missing source, a substituted identity,

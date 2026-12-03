@@ -271,8 +271,10 @@ module Navigation_intent : sig
 
   (** Consumes the original exact assistance observation when the user chooses
       a location. This succeeds only while its focused native context remains
-      current. It has no effect on a target editor. The application still
-      checks its own route and authority before resolving or activating it. *)
+      current. It has no effect on a target editor. Finish any asynchronous
+      lookup needed for the choice before admitting it to activate a route.
+      The application keeps its own activation intent and authority current
+      while the destination mounts. *)
   val admit
     :  document
     -> if_current:Assistance.Request.t

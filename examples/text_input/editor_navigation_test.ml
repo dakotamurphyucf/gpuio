@@ -126,18 +126,9 @@ let exercise app ~clock ~origin ~target ~mount_target =
   ignore
     (revise ~if_current:temporarily_edited ~byte_start:length ~byte_end:(length + 1) ""
      : Document.Snapshot.t);
-  let current = next () in
-  let intent = run (Intent.admit origin ~if_current:current reference_choice) in
-  refused (Intent.admit origin ~if_current:current reference_choice) Stale_request;
-  let detached = read target in
-  assert (Option.is_none (Fixture.attachment detached));
   let as_source source document if_current : Destination.resolution =
     Resolved { source; document; if_current }
   in
-  check_binding_error
-    (Destination.bind intent (as_source target_id target detached))
-    Stale_view;
-  let unknown = run (Intent.admit origin ~if_current:(next ()) missing_choice) in
   let activate intent =
     let source =
       Navigation.Choice.location (Intent.choice intent) |> Navigation.Location.source
@@ -148,8 +139,16 @@ let exercise app ~clock ~origin ~target ~mount_target =
       as_source source target (mounted ~clock target ~expected:true))
     else Missing
   in
+  let unknown = run (Intent.admit origin ~if_current:(next ()) missing_choice) in
   check_binding_error (Destination.bind unknown (activate unknown)) Missing_target;
-  assert (Option.is_none (Fixture.attachment (read target)));
+  let detached = read target in
+  assert (Option.is_none (Fixture.attachment detached));
+  let current = next () in
+  let intent = run (Intent.admit origin ~if_current:current reference_choice) in
+  refused (Intent.admit origin ~if_current:current reference_choice) Stale_request;
+  check_binding_error
+    (Destination.bind intent (as_source target_id target detached))
+    Stale_view;
   let first = bind intent (activate intent) in
   let current_target = read target in
   check_binding_error
@@ -178,7 +177,8 @@ let exercise app ~clock ~origin ~target ~mount_target =
     Gpuio.Editor_document.Snapshot.equal
       (Fixture.snapshot (read target))
       (Fixture.snapshot after_edit));
-  let pre_remount = bind intent (as_source target_id target after_edit) in
+  let new_intent = run (Intent.admit origin ~if_current:(next ()) reference_choice) in
+  let pre_remount = bind new_intent (as_source target_id target after_edit) in
   mount_target None;
   ignore (mounted ~clock target ~expected:false : Document.Snapshot.t);
   mount_target (Some target);
@@ -188,7 +188,8 @@ let exercise app ~clock ~origin ~target ~mount_target =
     Gpuio.Editor_document.Snapshot.equal
       (Fixture.snapshot (read target))
       (Fixture.snapshot remounted));
-  let pre_close = bind intent (as_source target_id target remounted) in
+  let new_intent = run (Intent.admit origin ~if_current:(next ()) reference_choice) in
+  let pre_close = bind new_intent (as_source target_id target remounted) in
   mount_target None;
   let detached = mounted ~clock target ~expected:false in
   ignore
@@ -247,8 +248,15 @@ let editor window owner ~name ~auto_focus ~height graph =
   let%arr component = component in
   let open Gpuio.Style.Property in
   let px = Gpuio.Length.px_exn in
+  let rgb = Gpuio.Color.rgb_exn in
   Document.View.view
-    ~style:(Gpuio.Style.create_exn [ Width (px 510.); Height (px height) ])
+    ~style:
+      (Gpuio.Style.create_exn
+         [ Width (px 510.)
+         ; Height (px height)
+         ; Background (Gpuio.Background.solid (rgb 0x161820))
+         ; Foreground (rgb 0xe2e4ed)
+         ])
     (Or_error.ok_exn component)
 ;;
 
@@ -308,8 +316,17 @@ let run () =
       and complete = B.Expert.Var.value complete in
       let open Gpuio.Style.Property in
       let px = Gpuio.Length.px_exn in
+      let rgb = Gpuio.Color.rgb_exn in
       View.column
-        ~style:(Gpuio.Style.create_exn [ Padding (px 12.); Gap (px 7.) ])
+        ~style:
+          (Gpuio.Style.create_exn
+             [ Width (Gpuio.Length.percent_exn 100.)
+             ; Height (Gpuio.Length.percent_exn 100.)
+             ; Padding (px 12.)
+             ; Gap (px 7.)
+             ; Background (Gpuio.Background.solid (rgb 0x1e2431))
+             ; Foreground (rgb 0xe2e4ed)
+             ])
         [ View.text
             (if complete
              then "Definition and reference navigation verified"
