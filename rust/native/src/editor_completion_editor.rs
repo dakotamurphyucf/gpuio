@@ -3,7 +3,7 @@ use super::{Instance, State};
 use gpui::{App, Bounds, Pixels, Window};
 use gpuio_protocol::{
     editor_assistance::Context,
-    editor_completion::Candidate,
+    editor_completion::DescribedCandidate,
     editor_document::{Error, Handle},
 };
 
@@ -13,7 +13,7 @@ impl Instance {
         handle: &Handle,
         generation: i64,
         request: i64,
-        candidates: Option<&[Candidate]>,
+        candidates: Option<&[DescribedCandidate]>,
         window: &Window,
         cx: &App,
     ) -> Result<(Context, Bounds<Pixels>), Error> {
@@ -62,8 +62,9 @@ impl Instance {
                 .editor_documents
                 .assistance(handle, attachment)?
                 .with_current(generation, request, |_| {
-                    for candidate in candidates {
-                        let range = candidate.edit.start as usize..candidate.edit.end as usize;
+                    for described in candidates {
+                        let edit = &described.candidate.edit;
+                        let range = edit.start as usize..edit.end as usize;
                         if !editor.bridge_valid_source_range(&range) {
                             return Err(Error::InvalidRange);
                         }

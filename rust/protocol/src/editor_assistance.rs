@@ -66,6 +66,7 @@ pub enum Request {
     PresentInformation(i64, i64, Option<Range>, crate::editor_information::Content),
     DismissInformation(i64, i64),
     TriggerAtPointer,
+    PresentDescribedCompletion(i64, i64, Vec<crate::editor_completion::DescribedCandidate>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, BinProtWrite)]

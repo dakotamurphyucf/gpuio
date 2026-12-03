@@ -38,6 +38,10 @@ impl View {
         };
         match message {
             Request::PresentCompletion(generation, request, candidates) => {
+                let candidates = candidates.into_iter().map(Into::into).collect();
+                self.set_completion(ticket(generation, request), Some(candidates), window, cx)?;
+            }
+            Request::PresentDescribedCompletion(generation, request, candidates) => {
                 self.set_completion(ticket(generation, request), Some(candidates), window, cx)?;
             }
             Request::DismissCompletion(generation, request) => {

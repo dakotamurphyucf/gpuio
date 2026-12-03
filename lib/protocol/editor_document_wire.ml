@@ -379,31 +379,61 @@ module Assistance = struct
     let max_replacement_bytes = 16_384
     let max_payload_bytes = 65_536
 
-    let valid t =
-      let length = String.length t.label in
+    let valid_line text ~max_bytes =
+      let length = String.length text in
       length > 0
-      && length <= max_label_bytes
-      && Stdlib.String.is_valid_utf_8 t.label
-      && (not (String.exists t.label ~f:(fun c -> Char.to_int c < 32)))
+      && length <= max_bytes
+      && Stdlib.String.is_valid_utf_8 text
+      && not (String.exists text ~f:(fun c -> Char.to_int c < 32))
+    ;;
+
+    let valid t =
+      valid_line t.label ~max_bytes:max_label_bytes
       && String.length t.edit.replacement <= max_replacement_bytes
       && Edit.valid_batch [ t.edit ]
       && valid_selection t.selection
     ;;
 
-    let valid_batch candidates =
+    let payload_bytes t = String.length t.label + String.length t.edit.replacement
+
+    let check_batch items ~valid ~bytes =
       let rec loop count remaining = function
         | [] -> count > 0
-        | candidate :: rest ->
-          let bytes =
-            String.length candidate.label + String.length candidate.edit.replacement
-          in
+        | item :: rest ->
+          let item_bytes = bytes item in
           count < max_candidates
-          && bytes <= remaining
-          && valid candidate
-          && loop (count + 1) (remaining - bytes) rest
+          && item_bytes <= remaining
+          && valid item
+          && loop (count + 1) (remaining - item_bytes) rest
       in
-      loop 0 max_payload_bytes candidates
+      loop 0 max_payload_bytes items
     ;;
+
+    let valid_batch candidates = check_batch candidates ~valid ~bytes:payload_bytes
+    let valid_candidate = valid
+
+    module Described = struct
+      type candidate = t [@@deriving bin_io, equal]
+
+      type t =
+        { candidate : candidate
+        ; detail : string option
+        }
+      [@@deriving bin_io, equal]
+
+      let max_detail_bytes = 128
+
+      let valid t =
+        valid_candidate t.candidate
+        && Option.for_all t.detail ~f:(valid_line ~max_bytes:max_detail_bytes)
+      ;;
+
+      let valid_batch candidates =
+        check_batch candidates ~valid ~bytes:(fun t ->
+          payload_bytes t.candidate
+          + Option.value_map t.detail ~default:0 ~f:String.length)
+      ;;
+    end
   end
 
   module Information = struct
@@ -533,6 +563,7 @@ module Assistance = struct
       | Present_information of int64 * int64 * Range.t option * Information.t
       | Dismiss_information of int64 * int64
       | Trigger_at_pointer
+      | Present_described_completion of int64 * int64 * Completion.Described.t list
     [@@deriving bin_io, equal]
 
     let valid = function
@@ -548,6 +579,9 @@ module Assistance = struct
       | Present_completion (view_generation, request_id, candidates) ->
         Int64.(view_generation > 0L && request_id > 0L)
         && Completion.valid_batch candidates
+      | Present_described_completion (view_generation, request_id, candidates) ->
+        Int64.(view_generation > 0L && request_id > 0L)
+        && Completion.Described.valid_batch candidates
       | Present_information (view_generation, request_id, range, content) ->
         Int64.(view_generation > 0L && request_id > 0L)
         && Option.for_all range ~f:Range.valid

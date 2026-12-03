@@ -355,7 +355,7 @@ let%expect_test "bounded diagnostic batch and exact detail match the native brid
 let%expect_test "bounded completion and its exact dismissal match the native bridge" =
   let module Value = Gpuio.Editor_completion in
   let module Bridge = Gpuio_protocol.Wire in
-  let candidate ?(label = "λ") replacement =
+  let candidate ?(label = "λ") ?detail replacement =
     let edit =
       Gpuio.Editor_document.Edit.create
         ~byte_start:3
@@ -364,7 +364,9 @@ let%expect_test "bounded completion and its exact dismissal match the native bri
       |> ok
     in
     let selection = Gpuio.Text_input.Selection.create ~anchor:5 ~head:3 |> ok in
-    Value.Candidate.create ~label ~edit ~selection
+    match detail with
+    | Some detail -> Value.Candidate.create_with_detail ~label ~detail ~edit ~selection
+    | None -> Value.Candidate.create ~label ~edit ~selection
   in
   let one = candidate "é" |> ok in
   let all = List.init Value.Batch.max_candidates ~f:(fun _ -> one) in
@@ -385,14 +387,37 @@ let%expect_test "bounded completion and its exact dismissal match the native bri
     ; String.make (Value.Candidate.max_label_bytes + 1) 'x'
     ]
     ~f:(fun label -> assert (Result.is_error (candidate ~label "abc")));
-  let candidates = Value.Batch.create [ one ] |> ok |> Value.Expert.to_wire in
+  let described = candidate ~detail:"cap" "é" |> ok in
+  let candidates = Value.Batch.create [ one ] |> ok in
+  assert (Option.is_none (Value.Expert.to_described_wire candidates));
+  let mixed = Value.Batch.create [ described; one ] |> ok in
+  let described_payload = Option.value_exn (Value.Expert.to_described_wire mixed) in
+  List.iter
+    [ ""
+    ; "a\nb"
+    ; "a\000b"
+    ; "\255"
+    ; String.make (Value.Candidate.max_detail_bytes + 1) 'x'
+    ]
+    ~f:(fun detail -> assert (Result.is_error (candidate ~detail "abc")));
+  let replacement = String.make 16_368 'x' in
+  let dense_plain = candidate replacement |> ok in
+  let dense_described =
+    candidate ~detail:(String.make Value.Candidate.max_detail_bytes 'd') replacement |> ok
+  in
+  assert (Result.is_ok (Value.Batch.create (List.init 4 ~f:(fun _ -> dense_plain))));
+  assert (Result.is_error (Value.Batch.create (List.init 4 ~f:(fun _ -> dense_described))));
   let send request =
     Bridge.Message.encode (Editor_document (3L, Assistance (document, request))) |> ok
   in
   assert (
     String.equal
-      (send (Present_completion (2L, 9L, candidates)))
+      (send (Present_completion (2L, 9L, Value.Expert.to_wire candidates)))
       "\x18\x03\x0b\x03doc\x02\x07\x02\x09\x01\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03");
+  assert (
+    String.equal
+      (send (Present_described_completion (2L, 9L, described_payload)))
+      "\x18\x03\x0b\x03doc\x02\x0c\x02\x09\x02\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x01\x03cap\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x00");
   assert (
     String.equal
       (send (Dismiss_completion (2L, 9L)))

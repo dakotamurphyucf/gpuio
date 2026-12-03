@@ -228,6 +228,7 @@ pub(super) fn element<T: 'static>(
                 pointer,
                 menu: false,
                 decoration: None,
+                details: None,
                 selected_style,
             },
             window,

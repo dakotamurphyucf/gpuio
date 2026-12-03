@@ -1062,6 +1062,7 @@ impl Instance {
                 None
             }
             Request::PresentCompletion(..)
+            | Request::PresentDescribedCompletion(..)
             | Request::DismissCompletion(..)
             | Request::PresentInformation(..)
             | Request::DismissInformation(..) => {

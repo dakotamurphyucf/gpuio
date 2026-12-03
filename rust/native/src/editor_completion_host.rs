@@ -1,8 +1,10 @@
 //! Window-local completion interaction. The retained editor owns source edits.
 use super::{View, choice_popup, editor_assistance::Ticket, popup};
-use gpui::{AnyElement, App, Bounds, Context, IntoElement, Keystroke, Pixels, Window, deferred};
+use gpui::{
+    AnyElement, App, Bounds, Context, IntoElement, Keystroke, Pixels, Window, deferred, px,
+};
 use gpuio_protocol::{
-    editor_completion::Candidate,
+    editor_completion::DescribedCandidate,
     editor_document::Error,
     v1::{ChoiceAppearance, ChoiceConfig, ChoiceItem, Placement},
 };
@@ -10,7 +12,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 pub(super) struct Active {
     ticket: Ticket,
-    candidates: Vec<Candidate>,
+    candidates: Vec<DescribedCandidate>,
+    details: Option<Arc<[Option<String>]>>,
     config: Arc<ChoiceConfig>,
     popup: Rc<RefCell<choice_popup::State>>,
 }
@@ -31,7 +34,7 @@ impl View {
     pub(super) fn set_completion(
         &mut self,
         ticket: Ticket,
-        candidates: Option<Vec<Candidate>>,
+        candidates: Option<Vec<DescribedCandidate>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), Error> {
@@ -52,19 +55,29 @@ impl View {
                     .enumerate()
                     .map(|(index, candidate)| ChoiceItem {
                         id: index.to_string(),
-                        label: candidate.label.clone(),
+                        label: candidate.candidate.label.clone(),
                         disabled: false,
                     })
                     .collect(),
                 selected: None,
                 disabled: false,
             });
+            let details = candidates
+                .iter()
+                .any(|candidate| candidate.detail.is_some())
+                .then(|| {
+                    candidates
+                        .iter()
+                        .map(|candidate| candidate.detail.clone())
+                        .collect()
+                });
             let mut popup = choice_popup::State::default();
             popup.trigger.set(bounds);
             popup.open(&config);
             self.completion = Some(Active {
                 ticket,
                 candidates,
+                details,
                 config,
                 popup: Rc::new(RefCell::new(popup)),
             });
@@ -143,7 +156,7 @@ impl View {
             });
         });
         let appearance = Arc::new(ChoiceAppearance {
-            popup_width: 272.,
+            popup_width: if active.details.is_some() { 330. } else { 272. },
             row_height: 26.,
             max_visible_rows: 6,
             ..Default::default()
@@ -161,6 +174,7 @@ impl View {
                 pointer: true,
                 menu: false,
                 decoration: None,
+                details: active.details.clone(),
                 selected_style: None,
             },
             window,
@@ -187,7 +201,7 @@ impl View {
         cx: &mut Context<Self>,
     ) -> bool {
         if key.modifiers.modified()
-            || !matches!(key.key.as_str(), "up" | "down" | "enter" | "escape")
+            || !matches!(key.key.as_str(), "up" | "down" | "enter" | "tab" | "escape")
         {
             return false;
         }
@@ -205,11 +219,19 @@ impl View {
                 popup.navigation.navigate(&active.config, &key.key);
                 popup.reveal(&active.config);
             }
-            "enter" => {
-                let id = active.popup.borrow().navigation.active.clone();
+            "enter" | "tab" => {
+                let popup = active.popup.borrow();
+                let bounds = popup.popup_bounds.get();
+                if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+                    return false;
+                }
+                let id = popup.navigation.active.clone();
                 let ticket = active.ticket.clone();
-                if let Some(id) = id {
-                    self.accept_completion(&ticket, &id, window, cx);
+                drop(popup);
+                let accepted =
+                    id.is_some_and(|id| self.accept_completion(&ticket, &id, window, cx));
+                if !accepted && key.key == "tab" {
+                    return false;
                 }
             }
             "escape" => self.completion = None,
@@ -227,31 +249,36 @@ impl View {
         id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(active) = self
             .completion
             .as_ref()
             .filter(|offer| &offer.ticket == ticket)
         else {
-            return;
+            return false;
         };
         let position = self.completion_position(active, window, cx);
         let active = self.completion.take().expect("matching offer");
-        if let Some((revision, _)) = position
+        let accepted = if let Some((revision, _)) = position
             && let Ok(index) = id.parse::<usize>()
-            && let Some(candidate) = active.candidates.into_iter().nth(index)
+            && let Some(described) = active.candidates.into_iter().nth(index)
             && let Some(editor) = self.editors.get(&ticket.node)
         {
-            // The atomic editor path validates the output selection and edits
-            // together. A rejection leaves text, selection and undo untouched.
-            let _ = editor.document_edit(
-                revision,
-                vec![candidate.edit],
-                candidate.selection,
-                window,
-                cx,
-            );
-        }
+            // The atomic editor path validates the output selection and edit together.
+            let candidate = described.candidate;
+            editor
+                .document_edit(
+                    revision,
+                    vec![candidate.edit],
+                    candidate.selection,
+                    window,
+                    cx,
+                )
+                .is_ok()
+        } else {
+            false
+        };
         cx.notify();
+        accepted
     }
 }

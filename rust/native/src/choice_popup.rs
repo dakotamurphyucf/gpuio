@@ -4,7 +4,7 @@ use super::choice;
 use gpui::canvas;
 use gpui::{
     App, Bounds, Div, EntityId, FocusHandle, Pixels, Stateful, UniformListScrollHandle, Window,
-    div, prelude::*, px, rgba,
+    div, prelude::*, px, relative, rgba,
 };
 use gpuio_protocol::v1::*;
 use std::{
@@ -87,6 +87,7 @@ pub(super) struct Render<'a> {
     pub pointer: bool,
     pub menu: bool,
     pub decoration: Option<Decoration>,
+    pub details: Option<Arc<[Option<String>]>>,
     pub selected_style: Option<gpui::StyleRefinement>,
 }
 
@@ -102,6 +103,7 @@ pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
         pointer,
         menu,
         decoration,
+        details,
         selected_style,
     } = render;
     let dark = matches!(
@@ -111,6 +113,7 @@ pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
     let background = rgba(if dark { 0x242424ff } else { 0xffffffff });
     let foreground = rgba(if dark { 0xf0f0f0ff } else { 0x202020ff });
     let active_color = rgba(if dark { 0x385477ff } else { 0xdbeaffff });
+    let detail_color = rgba(if dark { 0xc1cad7ff } else { 0x475569ff });
     #[cfg(feature = "native-tests")]
     state.borrow().option_probes.borrow_mut().clear();
     let options = config.clone();
@@ -196,7 +199,35 @@ pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
                 {
                     row = row.child(element);
                 }
-                row = row.child(gpui::SharedString::from(item.label.clone()));
+                let label = gpui::SharedString::from(item.label.clone());
+                let detail = details.as_ref().and_then(|rows| rows.get(index)?.as_ref());
+                row = if let Some(detail) = detail {
+                    row.aria_description(detail.clone())
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .max_w(relative(0.42))
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_right()
+                                .text_size(px(11.))
+                                .text_color(detail_color)
+                                .child(gpui::SharedString::from(detail.clone())),
+                        )
+                } else {
+                    row.child(label)
+                };
                 if item.disabled {
                     row = row.opacity(0.5);
                     gpui::Refineable::refine(

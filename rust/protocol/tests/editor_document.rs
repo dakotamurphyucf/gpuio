@@ -702,7 +702,10 @@ fn bounded_diagnostic_batch_and_exact_detail_match_ocaml() {
 fn bounded_completion_and_its_exact_dismissal_match_ocaml() {
     use gpuio_protocol::{
         editor_assistance::Request as Assistance,
-        editor_completion::{Candidate, MAX_CANDIDATES, MAX_LABEL_BYTES, MAX_REPLACEMENT_BYTES},
+        editor_completion::{
+            Candidate, DescribedCandidate, MAX_CANDIDATES, MAX_DETAIL_BYTES, MAX_LABEL_BYTES,
+            MAX_REPLACEMENT_BYTES,
+        },
     };
     let handle = Handle {
         id: "doc".into(),
@@ -725,6 +728,52 @@ fn bounded_completion_and_its_exact_dismissal_match_ocaml() {
         b"\x18\x03\x0b\x03doc\x02\x07\x02\x09\x01\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03"
     );
     assert_eq!(decode(&bytes(&present)), Ok(present));
+    let describe = |candidates| send(Assistance::PresentDescribedCompletion(2, 9, candidates));
+    let described = DescribedCandidate {
+        candidate: candidate.clone(),
+        detail: Some("cap".into()),
+    };
+    let mixed = describe(vec![described.clone(), candidate.clone().into()]);
+    assert_eq!(
+        bytes(&mixed),
+        b"\x18\x03\x0b\x03doc\x02\x0c\x02\x09\x02\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x01\x03cap\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x00"
+    );
+    assert_eq!(decode(&bytes(&mixed)), Ok(mixed));
+    for detail in ["", "line\nbreak", "null\0character"] {
+        let publish = describe(vec![DescribedCandidate {
+            detail: Some(detail.into()),
+            ..described.clone()
+        }]);
+        assert_eq!(decode(&bytes(&publish)), Err(DecodeError::Malformed));
+    }
+    let invalid_utf8 = bytes(&describe(vec![described.clone()]));
+    let mut invalid_utf8 = invalid_utf8;
+    *invalid_utf8.last_mut().unwrap() = 0xff;
+    assert_eq!(decode(&invalid_utf8), Err(DecodeError::Malformed));
+    let oversized_detail = describe(vec![DescribedCandidate {
+        detail: Some("x".repeat(MAX_DETAIL_BYTES + 1)),
+        ..described.clone()
+    }]);
+    assert_eq!(
+        decode(&bytes(&oversized_detail)),
+        Err(DecodeError::LimitExceeded)
+    );
+    let dense_described = DescribedCandidate {
+        candidate: Candidate {
+            edit: Edit {
+                replacement: "x".repeat(16_368),
+                ..candidate.edit.clone()
+            },
+            ..candidate.clone()
+        },
+        detail: Some("d".repeat(MAX_DETAIL_BYTES)),
+    };
+    let dense_plain = publish(vec![dense_described.candidate.clone(); 4]);
+    assert_eq!(decode(&bytes(&dense_plain)), Ok(dense_plain));
+    assert_eq!(
+        decode(&bytes(&describe(vec![dense_described; 4]))),
+        Err(DecodeError::LimitExceeded)
+    );
     let dismiss = send(Assistance::DismissCompletion(2, 9));
     assert_eq!(bytes(&dismiss), b"\x18\x03\x0b\x03doc\x02\x08\x02\x09");
     assert_eq!(decode(&bytes(&dismiss)), Ok(dismiss));

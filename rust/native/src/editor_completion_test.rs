@@ -74,25 +74,29 @@ fn completion_acceptance_uses_the_atomic_edit_and_keeps_native_focus() {
         f.assistance(wire::Request::Configure(wire::Mode::Enabled(Some(7)))),
         Ok(ACK)
     );
-    let current = f.observe_completion();
     let before = f.state();
-    let rows = vec![candidate("first", (8, 8)), candidate("café", (8, 3))];
-    assert_eq!(f.present(&current, rows), Ok(ACK));
-    f.paint();
-    assert!(f.completion_open());
-    assert_eq!(f.state(), before);
-    f.keys("down enter");
-    assert!(!f.completion_open());
-    assert_eq!(f.state().0, "λ café");
-    assert_eq!(f.state().1, (8, 3));
-    f.edit(|state, window, cx| assert!(state.focus_handle(cx).is_focused(window)));
-    f.keys(if cfg!(target_os = "macos") {
+    let undo = if cfg!(target_os = "macos") {
         "cmd-z"
     } else {
         "ctrl-z"
-    });
-    assert_eq!(f.state().0, before.0);
-    assert_eq!(f.state().1, before.1);
+    };
+    for keys in ["down enter", "down tab"] {
+        let current = f.observe_completion();
+        let rows = vec![candidate("first", (8, 8)), candidate("café", (8, 3))];
+        assert_eq!(f.present(&current, rows), Ok(ACK));
+        f.paint();
+        assert!(f.completion_open());
+        assert_eq!(f.state().0, before.0);
+        assert_eq!(f.state().1, before.1);
+        f.keys(keys);
+        assert!(!f.completion_open());
+        assert_eq!(f.state().0, "λ café");
+        assert_eq!(f.state().1, (8, 3));
+        f.edit(|state, window, cx| assert!(state.focus_handle(cx).is_focused(window)));
+        f.keys(undo);
+        assert_eq!(f.state().0, before.0);
+        assert_eq!(f.state().1, before.1);
+    }
 
     let current = f.observe_completion();
     assert_eq!(

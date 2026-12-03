@@ -25,6 +25,8 @@ COMPLETED = SOURCE.replace("(c,", "(café,", 1)
 DESTINATION_PREFIX = "(* context *)\r\n" * 22 + "let "
 SIGNATURE = "Signature help. Active parameter offset"
 HOVER = "Calibration offset in degrees."
+LONG_DETAIL = "A long captured declaration detail that leaves the identifier visible"
+CAPTURED = "Captured declaration"
 CHORD = (1 << 20) | (1 << 17)
 
 
@@ -79,6 +81,40 @@ def exercise(mac, child, log_path, output):
         finally:
             mac.release(node)
 
+    def resize(width, height):
+        window = mac.window(TITLE)
+        size = (C.c_double * 2)(width, height)
+        create = mac.ax.AXValueCreate
+        create.restype, create.argtypes = C.c_void_p, [C.c_int, C.c_void_p]
+        resized = create(2, C.byref(size))
+        try:
+            assert resized
+            mac.set(window, "AXSize", resized)
+            wait(lambda: abs(element_rect(mac, window)[2] - width) < 2, "native window width")
+        finally:
+            if resized:
+                mac.release(resized)
+            mac.release(window)
+
+    def describe_completion(label, detail):
+        node = mac.wait_find(TITLE, label)
+        try:
+            assert label in (mac.text(node, "AXTitle"), mac.text(node, "AXDescription"))
+            assert mac.text(node, "AXHelp") == detail
+        finally:
+            mac.release(node)
+
+    def press_completion(label):
+        node = mac.wait_find(TITLE, label)
+        try:
+            x, y, width, height = element_rect(mac, node)
+            point = (x + width - 12, y + height / 2)
+            mouse.check_owner(point)
+            for event in (5, 1, 2):
+                mouse.send(event, point)
+        finally:
+            mac.release(node)
+
     def point_at(location):
         node = mac.wait_find(TITLE, EDITOR, ROLE)
         try:
@@ -126,6 +162,53 @@ def exercise(mac, child, log_path, output):
     wait(lambda: value() == SOURCE and select() == [argument, 0] and focused(),
          "one native Undo restores original bytes and caret")
 
+    resize(390., 425.)
+    command(38, "completion")
+    wait(lambda: found("Completions") and focused("constant", None), "active compact completion")
+    describe_completion("constant", LONG_DETAIL)
+    describe_completion("café", CAPTURED)
+    screenshot(mac, output / "completion-compact.png", title=TITLE)
+    mac.key(125)
+    wait(lambda: focused("café", None), "compact selected label and detail")
+    screenshot(mac, output / "completion-compact-selected.png", title=TITLE)
+    mac.key(48)
+    wait(lambda: value() == COMPLETED and not found("Completions") and focused(),
+         "plain Tab accepts the current compact completion")
+    mac.key(6, 1 << 20)
+    wait(lambda: value() == SOURCE and select() == [argument, 0] and focused(),
+         "one Undo restores the exact Tab input and caret")
+
+    command(38, "completion")
+    wait(lambda: found("Completions") and found("café"), "compact pointer option")
+    press_completion("café")
+    wait(lambda: value() == COMPLETED and not found("Completions") and focused(),
+         "pointer on the trailing detail accepts the same candidate")
+    mac.key(6, 1 << 20)
+    wait(lambda: value() == SOURCE and select() == [argument, 0] and focused(),
+         "one Undo restores the exact pointer input and caret")
+
+    command(38, "completion")
+    wait(lambda: found("Completions"), "completion awaiting a plain acceptance key")
+    mac.key(48, 1 << 17)
+    assert value() == SOURCE, "Shift+Tab consumed the selected completion"
+    select(argument + 1)
+    wait(lambda: not found("Completions"), "same-revision caret movement expires completion")
+    mac.key(48)
+    prefix = SOURCE[:SOURCE.index("(c,") + 3]
+    suffix = SOURCE[len(prefix):]
+
+    def ordinary_indentation():
+        changed = value()
+        if not changed or not changed.startswith(prefix) or not changed.endswith(suffix):
+            return False
+        indent = changed[len(prefix):-len(suffix)]
+        return indent and not indent.strip(" \t")
+
+    wait(ordinary_indentation, "ordinary indentation after the offer expires")
+    mac.key(6, 1 << 20)
+    wait(lambda: value() == SOURCE and focused(), "Undo the ordinary indentation")
+    resize(550., 425.)
+
     select(at_offset)
     wait(lambda: select() == [at_offset, 0], "offset caret")
     point_at(at_offset)
@@ -145,19 +228,7 @@ def exercise(mac, child, log_path, output):
     mac.key(124)
     wait(lambda: select() == [at_offset, 0], "caret returns without changing source")
 
-    window = mac.window(TITLE)
-    size = (C.c_double * 2)(630., 465.)
-    create = mac.ax.AXValueCreate
-    create.restype, create.argtypes = C.c_void_p, [C.c_int, C.c_void_p]
-    resized = create(2, C.byref(size))
-    try:
-        assert resized
-        mac.set(window, "AXSize", resized)
-        wait(lambda: element_rect(mac, window)[2] >= 629., "native window resize")
-    finally:
-        if resized:
-            mac.release(resized)
-        mac.release(window)
+    resize(630., 465.)
     command(1, "signature")
     wait(lambda: found(SIGNATURE) and found("convert(temperature, offset)"),
          "active parameter after resize")
@@ -271,7 +342,8 @@ def main():
             digest.update(chunk)
     print(json.dumps({
         "binary": str(binary), "sha256": digest.hexdigest(), "status": "passed",
-        "keyboardCompletionOneUndo": True, "delayedCaretChangeRejected": True,
+        "keyboardCompletionOneUndo": True, "completionDetailAXAndCompact": True,
+        "completionPointerAndOrdinaryTab": True, "delayedCaretChangeRejected": True,
         "actualJapaneseIMEAndRestoredInputSources": True, "closeJoinedProducer": True,
         "captures": sorted(str(path) for path in output.glob("*.png")),
         **observed,

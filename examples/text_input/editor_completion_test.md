@@ -45,8 +45,8 @@ byte lengths are used rather than displayed character counts.
 
 GPUIO consumes only the exact current request for a focused, editable view with
 a painted caret. If that context changed during the delay, the sample logs the
-refusal. Native owns the popup and its keyboard/accessible selection. Return
-uses the same guarded atomic edit as an explicit editor command. Neither
+refusal. Native owns the popup and its keyboard/accessible selection. Plain Tab
+and Return apply the current eligible row through the retained atomic edit path. Neither
 showing nor dismissing results changes the source, selection or undo history.
 
 A real provider can replace the fixed `batch` with a bounded result derived

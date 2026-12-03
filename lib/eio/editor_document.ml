@@ -345,11 +345,12 @@ module Completion = struct
   let present document ~if_current batch =
     Assistance.with_request document if_current ~f:(fun generation id ->
       let open Effect.Let_syntax in
-      let%map result =
-        Assistance.command
-          document
-          (Present_completion (generation, id, Value.Expert.to_wire batch))
+      let request : Wire.Assistance.Request.t =
+        match Value.Expert.to_described_wire batch with
+        | Some candidates -> Present_described_completion (generation, id, candidates)
+        | None -> Present_completion (generation, id, Value.Expert.to_wire batch)
       in
+      let%map result = Assistance.command document request in
       Result.map result ~f:(fun () -> { Offer.owner = document; generation; id }))
   ;;
 end
