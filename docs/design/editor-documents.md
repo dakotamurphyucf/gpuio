@@ -359,3 +359,31 @@ new information unavailable until native input is eligible again.
 
 The [public native sample](../../examples/text_input/editor_information_test.md)
 uses `--retained-information` to show both kinds of card with delayed replies.
+
+## Source locations and navigation intents
+
+Use `Gpuio.Editor_navigation` to give a definition or reference an opaque source
+identity and an original UTF-8 byte range. A provider can return up to 32 ordered
+choices. The application interprets the source identity and owns its resolver,
+permissions, route freshness and activation policy.
+
+When the user chooses a location, `Editor_document.Navigation_intent.admit`
+consumes the exact current observation of the focused origin. A later caret,
+revision, retained placement or caller-generation change invalidates an old
+request. Admission grants no file or project access. Before activating any
+route, the application still verifies that its own intent and authority are
+current and that the resolved source matches the provider-side version it used.
+
+Bind the resolved source and intended destination snapshot with
+`Navigation_intent.Destination.bind`. A missing source, a substituted identity,
+a foreign document or a detached snapshot gives a typed failure. The bound
+capability holds only identity, revision, placement and range. The existing
+retained navigation command rechecks that exact destination at execution. A
+reopened document, changed revision or replaced placement cannot receive the
+old range. `Select` selects it and `Reveal` also scrolls its head into view.
+Both preserve focus, bytes and undo history, so an application can choose any
+additional focus behavior through its existing editor view command.
+
+The [public native sample](../../examples/text_input/editor_navigation_test.md)
+uses `--retained-navigation` for a deterministic definition and reference
+journey across two retained documents.

@@ -40,8 +40,9 @@ backing versions without writing files. [Retained document walkthrough](retained
 
 For the retained language-assistance samples, see the
 [diagnostics walkthrough](editor_diagnostics_test.md),
-[guarded completion walkthrough](editor_completion_test.md), and
-[hover and signature walkthrough](editor_information_test.md).
+[guarded completion walkthrough](editor_completion_test.md),
+[hover and signature walkthrough](editor_information_test.md), and
+[source navigation walkthrough](editor_navigation_test.md).
 
 The separate Rust `native_editor` test additionally exercises real macOS
 NSTextInputClient composition/commit and accessibility calls, clipboard,

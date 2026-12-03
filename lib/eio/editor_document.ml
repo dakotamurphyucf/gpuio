@@ -389,13 +389,19 @@ module Information = struct
   ;;
 end
 
-let request_placement t ~(if_current : Snapshot.t) ~message ~decode =
+let placement t ~(if_current : Snapshot.t) =
   if not (same_document t if_current.owner)
-  then Effect.return (Error Error.Stale_document)
+  then Error Error.Stale_document
   else (
     match Value.Expert.target_of_snapshot if_current.value with
-    | None -> Effect.return (Error Error.Stale_view)
-    | Some target -> request t.app (message target) ~decode)
+    | None -> Error Error.Stale_view
+    | Some target -> Ok target)
+;;
+
+let request_placement t ~if_current ~message ~decode =
+  match placement t ~if_current with
+  | Error error -> Effect.return (Error error)
+  | Ok target -> request t.app (message target) ~decode
 ;;
 
 let apply_edits t ~if_current ~edits ~selection =
@@ -410,17 +416,102 @@ let apply_edits t ~if_current ~edits ~selection =
     ~decode:(decode_snapshot t)
 ;;
 
-let navigate t ~if_current navigation ~selection =
-  request_placement
-    t
-    ~if_current
-    ~message:(fun target ->
-      Navigate
-        ( target
-        , Value.Expert.navigation_to_wire navigation
-        , Value.Expert.selection_to_wire selection ))
+let navigate_at t target navigation ~selection =
+  request
+    t.app
+    (Navigate
+       ( target
+       , Value.Expert.navigation_to_wire navigation
+       , Value.Expert.selection_to_wire selection ))
     ~decode:(decode_snapshot t)
 ;;
+
+let navigate t ~if_current navigation ~selection =
+  match placement t ~if_current with
+  | Error error -> Effect.return (Error error)
+  | Ok target -> navigate_at t target navigation ~selection
+;;
+
+module Navigation_intent = struct
+  module Navigation = Gpuio.Editor_navigation
+
+  type t =
+    { app : App.t
+    ; choice : Navigation.Choice.t
+    }
+
+  let choice t = t.choice
+
+  let receipt =
+    Gpuio.Editor_assistance.Reply.create ~text:"" ~ranges:[] |> Or_error.ok_exn
+  ;;
+
+  let admit document ~if_current choice =
+    if not (same_document document if_current.Assistance.Request.owner)
+    then Effect.return (Error Error.Stale_document)
+    else if
+      not
+        (Gpuio.Editor_assistance.Context.focused (Assistance.Request.context if_current))
+    then Effect.return (Error Error.View_hidden)
+    else
+      let open Effect.Let_syntax in
+      let%map settled = Assistance.resolve document if_current receipt in
+      Result.map settled ~f:(fun () -> { app = document.app; choice })
+  ;;
+
+  type intent = t
+
+  module Destination = struct
+    type t =
+      { document : document
+      ; target : Wire.Target.t
+      ; range : Gpuio.Editor_assistance.Range.t
+      }
+
+    type resolution =
+      | Missing
+      | Resolved of
+          { source : Navigation.Source_id.t
+          ; document : document
+          ; if_current : Snapshot.t
+          }
+
+    type unavailable =
+      | Missing_target
+      | Wrong_source
+      | Stale_document
+      | Stale_view
+    [@@deriving equal, sexp_of]
+
+    let bind (intent : intent) = function
+      | Missing -> Error Missing_target
+      | Resolved { source; document; if_current } ->
+        let location = Navigation.Choice.location intent.choice in
+        if not (Navigation.Source_id.equal source (Navigation.Location.source location))
+        then Error Wrong_source
+        else if
+          not
+            (phys_equal intent.app document.app && same_document document if_current.owner)
+        then Error Stale_document
+        else (
+          match Value.Expert.target_of_snapshot if_current.value with
+          | None -> Error Stale_view
+          | Some target ->
+            Ok { document; target; range = Navigation.Location.range location })
+    ;;
+
+    let navigate t navigation =
+      let module Range = Gpuio.Editor_assistance.Range in
+      let selection =
+        Input.Selection.create
+          ~anchor:(Range.byte_start t.range)
+          ~head:(Range.byte_end t.range)
+        |> Or_error.ok_exn
+      in
+      navigate_at t.document t.target navigation ~selection
+    ;;
+  end
+end
 
 let set_highlights t ~if_current ~layer ~spans =
   request_placement

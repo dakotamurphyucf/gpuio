@@ -266,6 +266,56 @@ val navigate
   -> selection:Gpuio.Text_input.Selection.t
   -> (Snapshot.t, Error.t) Result.t Bonsai.Effect.t
 
+module Navigation_intent : sig
+  type t
+
+  (** Consumes the original exact assistance observation when the user chooses
+      a location. This succeeds only while its focused native context remains
+      current. It has no effect on a target editor. The application still
+      checks its own route and authority before resolving or activating it. *)
+  val admit
+    :  document
+    -> if_current:Assistance.Request.t
+    -> Gpuio.Editor_navigation.Choice.t
+    -> (t, Error.t) Result.t Bonsai.Effect.t
+
+  val choice : t -> Gpuio.Editor_navigation.Choice.t
+
+  type intent = t
+
+  module Destination : sig
+    type t
+
+    type resolution =
+      | Missing
+      | Resolved of
+          { source : Gpuio.Editor_navigation.Source_id.t
+          ; document : document
+          ; if_current : Snapshot.t
+          }
+
+    type unavailable =
+      | Missing_target
+      | Wrong_source
+      | Stale_document
+      | Stale_view
+    [@@deriving equal, sexp_of]
+
+    (** Captures only the resolved document's identity, revision and attachment.
+        The application supplies the exact identity and a snapshot of the
+        intended placement after any authorized activation. *)
+    val bind : intent -> resolution -> (t, unavailable) Result.t
+
+    (** Selects the original byte range with the existing native revision and
+        attachment guards. [Reveal] also scrolls to its head. Neither action
+        edits the destination or moves focus. *)
+    val navigate
+      :  t
+      -> Gpuio.Editor_document.Navigation.t
+      -> (Snapshot.t, Error.t) Result.t Bonsai.Effect.t
+  end
+end
+
 (** Atomically replaces one foreground layer for [if_current]'s exact source
     revision and attachment. Empty spans clear that layer. Endpoints must be
     UTF-8 scalar boundaries within the source and cannot split CRLF. Map any

@@ -446,3 +446,31 @@ let%expect_test
   assert (String.equal (send Trigger_at_pointer) "\x18\x03\x0b\x03doc\x02\x0b");
   [%expect {| |}]
 ;;
+
+let%expect_test
+    "source navigation has opaque typed identities and bounded ordered choices"
+  =
+  let module Navigation = Gpuio.Editor_navigation in
+  let first = Navigation.Source_id.of_string "backend-symbol-λ" |> ok in
+  let second = Navigation.Source_id.of_string "backend-symbol-other" |> ok in
+  let same = Navigation.Source_id.of_string "backend-symbol-λ" |> ok in
+  assert (Navigation.Source_id.equal first same);
+  assert (not (Navigation.Source_id.equal first second));
+  assert (Result.is_error (Navigation.Source_id.of_string ""));
+  assert (Result.is_error (Navigation.Source_id.of_string "bad\000identity"));
+  let symbol = Gpuio.Editor_assistance.Range.create ~byte_start:2 ~byte_end:15 |> ok in
+  let make source = Navigation.Location.create ~source ~range:symbol in
+  let choices items = Navigation.Choices.create ~kind:Definition items in
+  let ordered = choices [ make second; make first ] |> ok |> Navigation.Choices.items in
+  let selected choice = Navigation.Choice.location choice |> Navigation.Location.source in
+  assert (
+    List.equal Navigation.Source_id.equal (List.map ordered ~f:selected) [ second; first ]);
+  assert (
+    List.for_all ordered ~f:(fun choice ->
+      Navigation.Kind.equal (Navigation.Choice.kind choice) Definition));
+  assert (List.is_empty (choices [] |> ok |> Navigation.Choices.items));
+  let maximum = Navigation.Choices.max_locations in
+  assert (Result.is_ok (choices (List.init maximum ~f:(fun _ -> make first))));
+  assert (Result.is_error (choices (List.init (maximum + 1) ~f:(fun _ -> make first))));
+  [%expect {| |}]
+;;

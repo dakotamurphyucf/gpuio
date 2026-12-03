@@ -2758,6 +2758,16 @@
     },
     {
       "sources": [
+        "examples/text_input/editor_navigation_test.ml"
+      ],
+      "role": "test-support",
+      "walkthroughs": [
+        "examples/text_input/editor_navigation_test.md"
+      ],
+      "review": "reviewed"
+    },
+    {
+      "sources": [
         "examples/text_input/main.ml"
       ],
       "role": "application-entry",

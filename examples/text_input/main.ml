@@ -282,5 +282,7 @@ let () =
   then Editor_completion_test.run ()
   else if Array.exists (Sys.get_argv ()) ~f:(String.equal "--retained-information")
   then Editor_information_test.run ()
+  else if Array.exists (Sys.get_argv ()) ~f:(String.equal "--retained-navigation")
+  then Editor_navigation_test.run ()
   else run_inputs ()
 ;;
