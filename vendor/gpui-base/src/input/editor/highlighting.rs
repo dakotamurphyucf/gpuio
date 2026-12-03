@@ -86,6 +86,39 @@ pub struct DiagnosticColors {
     pub hint: Hsla,
 }
 
+impl DiagnosticColors {
+    pub(crate) fn for_source(self, background: Hsla, tokens: &SemanticThemeTokens) -> Self {
+        let (error, warning, info, hint) = if background.l < 0.5 {
+            (
+                gpui::rgb(0xff959c).into(),
+                gpui::rgb(0xf0b54d).into(),
+                gpui::rgb(0x75baff).into(),
+                gpui::rgb(0xb0b6c3).into(),
+            )
+        } else {
+            (
+                tokens.colors.destructive,
+                gpui::rgb(0x8b5400).into(),
+                gpui::rgb(0x1766ad).into(),
+                tokens.colors.muted_foreground,
+            )
+        };
+        let or = |projected: Hsla, fallback| {
+            if projected.a == 0. {
+                fallback
+            } else {
+                projected
+            }
+        };
+        Self {
+            error: or(self.error, error),
+            warning: or(self.warning, warning),
+            info: or(self.info, info),
+            hint: or(self.hint, hint),
+        }
+    }
+}
+
 /// Application-owned colors and highlight resolver consumed by editor painting.
 #[derive(Clone)]
 pub struct InputEditorStyle {

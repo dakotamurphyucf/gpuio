@@ -46,6 +46,9 @@ mod document_edit;
 #[path = "editor_layout.rs"]
 mod layout;
 
+#[path = "editor_diagnostic_host.rs"]
+mod diagnostics;
+
 #[path = "editor_anchor_host.rs"]
 mod anchor;
 
@@ -979,7 +982,7 @@ impl Instance {
         request: assistance::Request,
         correlation: i64,
         window: &Window,
-        cx: &App,
+        cx: &mut App,
     ) -> Result<Option<document::Response>, document::Error> {
         use assistance::Request;
         use document::{Error, Response};
@@ -995,14 +998,25 @@ impl Instance {
             .assistance(handle, self.route.attachment())?;
         if matches!(
             request,
-            Request::Await | Request::Cancel(..) | Request::Resolve(..)
+            Request::Await
+                | Request::Cancel(..)
+                | Request::Resolve(..)
+                | Request::PublishDiagnostics(..)
         ) {
             self.route
                 .transport
                 .editor_document_change(state.observe(context.clone()));
         }
+        let mut replacement = None;
         let progress = match request {
-            Request::Configure(mode) => state.configure(mode, context)?,
+            Request::Configure(mode) => {
+                let reset_layer = state.mode() != mode;
+                let progress = state.configure(mode, context)?;
+                if reset_layer {
+                    replacement = Some((0, Vec::new()));
+                }
+                progress
+            }
             Request::Trigger => state.emit(assistance::Trigger::Explicit, context)?,
             Request::CancelWait => {
                 self.route
@@ -1031,7 +1045,18 @@ impl Instance {
                 })?;
                 None
             }
+            Request::PublishDiagnostics(generation, id, entries) => {
+                let entries = diagnostics::admit(state, editor, generation, id, &entries)?;
+                replacement = Some((id, entries));
+                None
+            }
         };
+        drop(session);
+        if let Some((id, entries)) = replacement {
+            entity.update(cx, |editor, cx| {
+                editor.set_source_diagnostics(id, entries, cx)
+            });
+        }
         self.route.transport.editor_document_change(progress);
         Ok(Some(Response::Assistance(assistance::Response::Ack)))
     }

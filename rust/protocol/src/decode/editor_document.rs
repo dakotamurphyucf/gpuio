@@ -150,6 +150,16 @@ impl Decoder<'_> {
         let target = match self.tag()? {
             0 => Target::Caret,
             1 => Target::Range(self.editor_source_range()?),
+            2 => {
+                let request = self.int()?;
+                let index = self.int()?;
+                if request <= 0
+                    || !(0..crate::editor_diagnostic::MAX_ENTRIES as i64).contains(&index)
+                {
+                    return Err(DecodeError::Malformed);
+                }
+                Target::Diagnostic(request, index, self.editor_source_range()?)
+            }
             _ => return Err(DecodeError::Malformed),
         };
         Ok(Query { scope, target })
@@ -194,6 +204,36 @@ impl Decoder<'_> {
         })
     }
 
+    fn editor_diagnostics(&mut self) -> Result<Vec<crate::editor_diagnostic::Entry>, DecodeError> {
+        use crate::editor_diagnostic::{
+            Entry, MAX_BATCH_BYTES, MAX_ENTRIES, MAX_MESSAGE_BYTES, Severity,
+        };
+        let count = self.count(MAX_ENTRIES)?;
+        let mut entries = Vec::with_capacity(count);
+        let mut remaining = MAX_BATCH_BYTES;
+        for _ in 0..count {
+            let severity = match self.tag()? {
+                0 => Severity::Hint,
+                1 => Severity::Info,
+                2 => Severity::Warning,
+                3 => Severity::Error,
+                _ => return Err(DecodeError::Malformed),
+            };
+            let range = self.editor_source_range()?;
+            let message = self.bounded_text(remaining.min(MAX_MESSAGE_BYTES))?;
+            if message.is_empty() || message.contains('\0') {
+                return Err(DecodeError::Malformed);
+            }
+            remaining -= message.len();
+            entries.push(Entry {
+                severity,
+                range,
+                message,
+            });
+        }
+        Ok(entries)
+    }
+
     fn editor_assistance_request(
         &mut self,
     ) -> Result<crate::editor_assistance::Request, DecodeError> {
@@ -216,7 +256,7 @@ impl Decoder<'_> {
             1 => Request::Trigger,
             2 => Request::Await,
             3 => Request::CancelWait,
-            tag @ (4 | 5) => {
+            tag @ (4 | 5 | 6) => {
                 let view_generation = self.int()?;
                 let request_id = self.int()?;
                 if view_generation <= 0 || request_id <= 0 {
@@ -224,6 +264,12 @@ impl Decoder<'_> {
                 }
                 if tag == 4 {
                     Request::Cancel(view_generation, request_id)
+                } else if tag == 6 {
+                    Request::PublishDiagnostics(
+                        view_generation,
+                        request_id,
+                        self.editor_diagnostics()?,
+                    )
                 } else {
                     let text = self.bounded_text(MAX_REPLY_BYTES)?;
                     if text.contains('\0') {

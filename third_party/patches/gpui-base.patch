@@ -21952,3 +21952,443 @@ index 00000000..e29b2e57
      /// Create a source-code editor state.
      ///
      /// Default options: line numbers on, tab size 2 with soft tabs, indent
+--- a/src/input/base/element.rs
++++ b/src/input/base/element.rs
+@@ -55,6 +55,48 @@ const MAX_HIGHLIGHT_LINE_LENGTH: usize = 10_000;
+ const FOLD_CHEVRON_RIGHT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#;
+ const FOLD_CHEVRON_DOWN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#;
+ 
++fn source_diagnostic_colors<M: InputModeKind>(
++    state: &InputBaseState<M>,
++    cx: &App,
++) -> crate::input::DiagnosticColors {
++    let background = state
++        .source_gutter_background
++        .unwrap_or(state.editor_style.background);
++    state
++        .editor_style
++        .diagnostics
++        .for_source(background, &crate::Theme::global(cx).tokens)
++}
++
++fn compose_source_diagnostics<M: InputModeKind>(
++    state: &InputBaseState<M>,
++    styles: Vec<(Range<usize>, HighlightStyle)>,
++    visible: Range<usize>,
++    cx: &App,
++) -> Option<Vec<(Range<usize>, HighlightStyle)>> {
++    let Some(diagnostics) = state.source_diagnostics() else {
++        return (!styles.is_empty()).then_some(styles);
++    };
++    let start = diagnostics
++        .runs
++        .partition_point(|span| span.range.end <= visible.start);
++    let colors = source_diagnostic_colors(state, cx);
++    let end = visible.end;
++    compose_decorations(
++        styles,
++        diagnostics.runs[start..]
++            .iter()
++            .take_while(|span| span.range.start < end)
++            .map(|span| {
++                (
++                    span.range.clone(),
++                    diagnostic_highlight_style(span.severity, colors),
++                )
++            }),
++        visible,
++    )
++}
++
+ fn compose_decorations(
+     mut styles: Vec<(Range<usize>, HighlightStyle)>,
+     decorations: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
+@@ -1514,6 +1556,60 @@ impl<M: InputModeKind> TextElement<M> {
+         lines
+     }
+ 
++    fn paint_source_diagnostic_points(
++        &self,
++        layout: &LastLayout,
++        origin: Point<Pixels>,
++        input_bounds: Bounds<Pixels>,
++        window: &mut Window,
++        cx: &App,
++    ) {
++        let state = self.state.read(cx);
++        let Some(diagnostics) = state.source_diagnostics() else {
++            return;
++        };
++        let Some(&start) = layout.visible_line_byte_offsets.first() else {
++            return;
++        };
++        let first = diagnostics
++            .points
++            .partition_point(|span| span.range.start < start);
++        let mut indices = diagnostics.points[first..].iter().peekable();
++        let colors = source_diagnostic_colors(state, cx);
++        let mut y = layout.visible_top;
++        for (line, &line_start) in layout.lines.iter().zip(&layout.visible_line_byte_offsets) {
++            let line_end = line_start + line.len();
++            while let Some(point_span) = indices.next_if(|span| span.range.start <= line_end) {
++                let Some(offset) = point_span.range.start.checked_sub(line_start) else {
++                    continue;
++                };
++                let Some(position) = line.position_for_index(offset, layout, false) else {
++                    continue;
++                };
++                let Some(color) = diagnostic_highlight_style(point_span.severity, colors)
++                    .underline
++                    .and_then(|underline| underline.color)
++                else {
++                    continue;
++                };
++                let position = origin + position + point(layout.line_number_width, y);
++                let marker = Bounds::new(
++                    position + point(px(0.), layout.line_height - px(4.)),
++                    size(px(2.), px(4.)),
++                );
++                let left = input_bounds.left() + layout.line_number_width;
++                if marker.left() >= left
++                    && marker.right() <= input_bounds.right()
++                    && marker.top() >= input_bounds.top()
++                    && marker.bottom() <= input_bounds.bottom()
++                {
++                    window.paint_quad(fill(marker, color));
++                }
++            }
++            y += line.size(layout.line_height).height;
++        }
++    }
++
+     /// First usize is the offset of skipped.
+     fn highlight_lines(
+         &mut self,
+@@ -1550,10 +1646,16 @@ impl<M: InputModeKind> TextElement<M> {
+                     compose_decoration_collections(
+                         Vec::new(),
+                         state.extras.decoration_layers().into_iter(),
+-                        visible_byte_range,
++                        visible_byte_range.clone(),
+                     )
+                 })
+                 .flatten();
++            let styles = compose_source_diagnostics(
++                state,
++                styles.unwrap_or_default(),
++                visible_byte_range,
++                cx,
++            );
+             return match state.source_highlights() {
+                 None => styles,
+                 Some(highlights) => {
+@@ -1664,6 +1766,8 @@ impl<M: InputModeKind> TextElement<M> {
+             .unwrap_or_default();
+         }
+         styles = gpui::combine_highlights(diagnostic_styles, styles).collect();
++        styles =
++            compose_source_diagnostics(state, styles, visible_byte_range, cx).unwrap_or_default();
+ 
+         // Some sources reach outside the flushed groups — a diagnostic
+         // straddling the viewport edge, or any range inside a folded region —
+@@ -2618,6 +2722,14 @@ impl<M: InputModeKind> Element for TextElement<M> {
+             }
+         }
+ 
++        self.paint_source_diagnostic_points(
++            &prepaint.last_layout,
++            origin + point(scroll_offset, px(0.)),
++            input_bounds,
++            window,
++            cx,
++        );
++
+         // Paint blinking cursors (shared blink state for all carets)
+         if focused && show_cursor {
+             for cursor_info in prepaint.cursor_infos_with_scroll() {
+--- a/src/input/base/state.rs
++++ b/src/input/base/state.rs
+@@ -29,6 +29,7 @@ use super::{
+     kind::InputModeKind,
+     mask_pattern::normalize_number_input,
+     mode::LayoutMode,
++    source_diagnostics::SourceDiagnostics,
+     source_highlights::{self, SourceHighlights},
+     undo_manager::{EditIntent, UndoManager},
+ };
+@@ -404,6 +405,7 @@ pub struct InputBaseState<M: InputModeKind> {
+     // GPUIO bridge: native edit identity is independent of observed text equality.
+     bridge_revision: i64,
+     bridge_highlights: Option<Box<SourceHighlights>>,
++    bridge_diagnostics: Option<Box<SourceDiagnostics>>,
+     bridge_max_bytes: Option<usize>,
+     bridge_single_selection: bool,
+     bridge_report_unmark: bool,
+@@ -787,6 +789,7 @@ impl<M: InputModeKind> InputBaseState<M> {
+             text: "".into(),
+             bridge_revision: 0,
+             bridge_highlights: None,
++            bridge_diagnostics: None,
+             bridge_max_bytes: None,
+             bridge_single_selection: false,
+             bridge_report_unmark: false,
+@@ -1330,6 +1333,7 @@ impl<M: InputModeKind> InputBaseState<M> {
+     fn set_bridge_revision(&mut self, revision: i64) {
+         self.bridge_revision = revision;
+         self.bridge_highlights = None;
++        self.bridge_diagnostics = None;
+     }
+ 
+     fn advance_bridge_revision(&mut self) {
+@@ -1340,6 +1344,31 @@ impl<M: InputModeKind> InputBaseState<M> {
+         );
+     }
+ 
++    pub(super) fn source_diagnostics(&self) -> Option<&SourceDiagnostics> {
++        self.bridge_diagnostics.as_deref().filter(|diagnostics| {
++            diagnostics.revision == self.bridge_revision
++                && self.ime_marked_range.is_none()
++                && !self.masked
++        })
++    }
++
++    /// Match a public diagnostic detail against its exact retained batch member.
++    #[doc(hidden)]
++    pub fn source_diagnostic_matches(
++        &self,
++        request: i64,
++        index: usize,
++        range: &Range<usize>,
++    ) -> bool {
++        self.bridge_diagnostics.as_ref().is_some_and(|diagnostics| {
++            diagnostics.revision == self.bridge_revision
++                && diagnostics.request == request
++                && diagnostics
++                    .entry(index)
++                    .is_some_and(|entry| &entry.range == range)
++        })
++    }
++
+     pub(super) fn source_highlights(&self) -> Option<&SourceHighlights> {
+         self.bridge_highlights.as_deref().filter(|highlights| {
+             highlights.revision == self.bridge_revision
+@@ -10114,6 +10143,32 @@ impl InputBaseState<crate::input::EditorMode> {
+         }
+     }
+ 
++    /// Set a native diagnostic layer already validated against the current source.
++    #[doc(hidden)]
++    pub fn set_source_diagnostics(
++        &mut self,
++        request: i64,
++        entries: Vec<super::SourceDiagnosticSpan>,
++        cx: &mut Context<Self>,
++    ) {
++        debug_assert!(
++            entries
++                .iter()
++                .all(|entry| self.bridge_valid_source_range(&entry.range))
++        );
++        if entries.is_empty() && self.bridge_diagnostics.is_none() {
++            return;
++        }
++        self.bridge_diagnostics = (!entries.is_empty()).then(|| {
++            Box::new(SourceDiagnostics::new(
++                self.bridge_revision,
++                request,
++                entries,
++            ))
++        });
++        cx.notify();
++    }
++
+     /// Create a source-code editor state.
+     ///
+     /// Default options: line numbers on, tab size 2 with soft tabs, indent
+--- a/src/input/editor/highlighting.rs
++++ b/src/input/editor/highlighting.rs
+@@ -86,6 +86,39 @@ pub struct DiagnosticColors {
+     pub hint: Hsla,
+ }
+ 
++impl DiagnosticColors {
++    pub(crate) fn for_source(self, background: Hsla, tokens: &SemanticThemeTokens) -> Self {
++        let (error, warning, info, hint) = if background.l < 0.5 {
++            (
++                gpui::rgb(0xff959c).into(),
++                gpui::rgb(0xf0b54d).into(),
++                gpui::rgb(0x75baff).into(),
++                gpui::rgb(0xb0b6c3).into(),
++            )
++        } else {
++            (
++                tokens.colors.destructive,
++                gpui::rgb(0x8b5400).into(),
++                gpui::rgb(0x1766ad).into(),
++                tokens.colors.muted_foreground,
++            )
++        };
++        let or = |projected: Hsla, fallback| {
++            if projected.a == 0. {
++                fallback
++            } else {
++                projected
++            }
++        };
++        Self {
++            error: or(self.error, error),
++            warning: or(self.warning, warning),
++            info: or(self.info, info),
++            hint: or(self.hint, hint),
++        }
++    }
++}
++
+ /// Application-owned colors and highlight resolver consumed by editor painting.
+ #[derive(Clone)]
+ pub struct InputEditorStyle {
+--- /dev/null
++++ b/src/input/editor/source_diagnostics.rs
+@@ -0,0 +1,123 @@
++//! Revision-scoped decoration for original-byte diagnostics supplied by the bridge.
++use std::{collections::BTreeMap, ops::Range};
++
++use super::DiagnosticSeverity;
++
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub struct SourceDiagnosticSpan {
++    pub range: Range<usize>,
++    pub severity: DiagnosticSeverity,
++}
++
++pub(super) struct SourceDiagnostics {
++    pub(super) revision: i64,
++    pub(super) request: i64,
++    entries: Vec<SourceDiagnosticSpan>,
++    pub(super) runs: Vec<SourceDiagnosticSpan>,
++    pub(super) points: Vec<SourceDiagnosticSpan>,
++}
++
++impl SourceDiagnostics {
++    pub(super) fn new(revision: i64, request: i64, entries: Vec<SourceDiagnosticSpan>) -> Self {
++        let mut points = BTreeMap::<usize, DiagnosticSeverity>::new();
++        let mut events = Vec::with_capacity(2 * entries.len());
++        for (index, entry) in entries.iter().enumerate() {
++            let start = entry.range.start;
++            let end = entry.range.end;
++            if start == end {
++                let point = points.entry(start).or_insert(entry.severity);
++                if priority(entry.severity) > priority(*point) {
++                    *point = entry.severity;
++                }
++            } else {
++                events.push((start, true, index));
++                events.push((end, false, index));
++            }
++        }
++        events.sort_unstable();
++        let mut active = BTreeMap::new();
++        let mut runs: Vec<SourceDiagnosticSpan> = Vec::new();
++        let mut previous = 0;
++        for (offset, begins, index) in events {
++            if previous < offset {
++                if let Some((_, &severity)) = active.last_key_value() {
++                    match runs.last_mut() {
++                        Some(last) if last.range.end == previous && last.severity == severity => {
++                            last.range.end = offset;
++                        }
++                        _ => runs.push(SourceDiagnosticSpan {
++                            range: previous..offset,
++                            severity,
++                        }),
++                    }
++                }
++            }
++            let severity = entries[index].severity;
++            let key = (priority(severity), std::cmp::Reverse(index));
++            if begins {
++                active.insert(key, severity);
++            } else {
++                active.remove(&key);
++            }
++            previous = offset;
++        }
++        Self {
++            revision,
++            request,
++            entries,
++            runs,
++            points: points
++                .into_iter()
++                .map(|(point, severity)| SourceDiagnosticSpan {
++                    range: point..point,
++                    severity,
++                })
++                .collect(),
++        }
++    }
++
++    pub(super) fn entry(&self, index: usize) -> Option<&SourceDiagnosticSpan> {
++        self.entries.get(index)
++    }
++}
++
++fn priority(severity: DiagnosticSeverity) -> u8 {
++    match severity {
++        DiagnosticSeverity::Hint => 0,
++        DiagnosticSeverity::Info => 1,
++        DiagnosticSeverity::Warning => 2,
++        DiagnosticSeverity::Error => 3,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use DiagnosticSeverity::{Error, Hint, Info, Warning};
++
++    #[test]
++    fn overlay_uses_highest_severity_and_retains_exact_entries() {
++        fn span(range: Range<usize>, severity: DiagnosticSeverity) -> SourceDiagnosticSpan {
++            SourceDiagnosticSpan { range, severity }
++        }
++        let entries = vec![
++            span(20..30, Info),
++            span(2..10, Warning),
++            span(8..20, Error),
++            span(10..12, Hint),
++            span(12..12, Warning),
++            span(12..12, Error),
++            span(30..30, Info),
++            span(30..32, Info),
++        ];
++        let batch = SourceDiagnostics::new(7, 1, entries.clone());
++        assert_eq!(
++            batch.runs,
++            vec![span(2..8, Warning), span(8..20, Error), span(20..32, Info)]
++        );
++        assert_eq!(batch.points, vec![span(12..12, Error), span(30..30, Info)]);
++        for (index, entry) in entries.iter().enumerate() {
++            assert_eq!(batch.entry(index), Some(entry));
++        }
++    }
++}
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -62,6 +62,8 @@ mod rope_ext;
+ mod search;
+ #[path = "base/selection.rs"]
+ mod selection;
++#[path = "editor/source_diagnostics.rs"]
++mod source_diagnostics;
+ #[path = "editor/source_highlights.rs"]
+ mod source_highlights;
+ #[path = "base/state.rs"]
+@@ -114,6 +116,7 @@ pub use native::{NativeMenu, NativeMenuItem};
+ pub use rope_ext::{InputEdit, Point, RopeExt, RopeLines};
+ pub use ropey::Rope;
+ pub use search::{SearchMatcher, SearchSession};
++pub use source_diagnostics::SourceDiagnosticSpan;
+ pub use source_highlights::{
+     MAX_SOURCE_HIGHLIGHT_SPANS, SourceHighlightError, SourceHighlightLayer, SourceHighlightSpan,
+ };

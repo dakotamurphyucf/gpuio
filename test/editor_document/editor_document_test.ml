@@ -315,3 +315,39 @@ let%expect_test "visible and unavailable anchor frames match the native bridge" 
   assert (Result.is_error (Bridge.Event.decode malformed));
   [%expect {| |}]
 ;;
+
+let%expect_test "bounded diagnostic batch and exact detail match the native bridge" =
+  let module Value = Gpuio.Editor_diagnostic in
+  let module Bridge = Gpuio_protocol.Wire in
+  let range = Gpuio.Editor_assistance.Range.create ~byte_start:3 ~byte_end:3 |> ok in
+  let entry message = Value.Entry.create ~severity:Error ~range ~message in
+  let point = entry "λ" |> ok in
+  let dense = entry (String.make Value.Entry.max_message_bytes 'x') |> ok in
+  List.iter
+    [ ""; "bad\000message"; "\255"; String.make 1_025 'x' ]
+    ~f:(fun message -> assert (Result.is_error (entry message)));
+  let all = List.init Value.Batch.max_entries ~f:(fun _ -> point) in
+  assert (Result.is_ok (Value.Batch.create all));
+  assert (Result.is_error (Value.Batch.create (point :: all)));
+  assert (Result.is_error (Value.Batch.create (List.init 33 ~f:(fun _ -> dense))));
+  let published = Value.Batch.create [ point ] |> ok |> Value.Expert.batch_to_wire in
+  let message =
+    Bridge.Message.Editor_document
+      (3L, Assistance (document, Publish_diagnostics (2L, 9L, published)))
+  in
+  assert (
+    String.equal
+      (Bridge.Message.encode message |> ok)
+      "\x18\x03\x0b\x03doc\x02\x06\x02\x09\x01\x03\x03\x03\x02\xce\xbb");
+  let query : Wire.Anchor.Query.t =
+    { scope = Assistance (2L, 7L)
+    ; target = Diagnostic (9L, 0, { start = 3L; end_ = 3L })
+    }
+  in
+  let message = Bridge.Message.Editor_document (3L, Anchor (document, Read query)) in
+  assert (
+    String.equal
+      (Bridge.Message.encode message |> ok)
+      "\x18\x03\x0c\x03doc\x02\x00\x01\x02\x07\x02\x09\x00\x03\x03");
+  [%expect {| |}]
+;;

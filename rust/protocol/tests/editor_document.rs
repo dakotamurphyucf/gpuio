@@ -619,3 +619,81 @@ fn visible_anchor_frames_are_bounded_and_match_ocaml() {
         assert_eq!(decode(&bytes(&invalid)), Err(DecodeError::Malformed));
     }
 }
+
+#[test]
+fn bounded_diagnostic_batch_and_exact_detail_match_ocaml() {
+    use gpuio_protocol::{
+        editor_anchor::{self as anchor, Query, Scope, Target},
+        editor_assistance::{self as assistance, Range},
+        editor_diagnostic::{Entry, MAX_ENTRIES, MAX_MESSAGE_BYTES, Severity},
+    };
+    let handle = Handle {
+        id: "doc".into(),
+        incarnation: 2,
+    };
+    let publish = |entries| {
+        Message::EditorDocument(
+            3,
+            Request::Assistance(
+                handle.clone(),
+                assistance::Request::PublishDiagnostics(2, 9, entries),
+            ),
+        )
+    };
+    let entry = Entry {
+        severity: Severity::Error,
+        range: Range { start: 3, end: 3 },
+        message: "λ".into(),
+    };
+    let request = publish(vec![entry.clone()]);
+    assert_eq!(
+        bytes(&request),
+        b"\x18\x03\x0b\x03doc\x02\x06\x02\x09\x01\x03\x03\x03\x02\xce\xbb"
+    );
+    assert_eq!(decode(&bytes(&request)), Ok(request));
+    let clear = publish(vec![]);
+    assert_eq!(decode(&bytes(&clear)), Ok(clear));
+    let detail = |index| {
+        Message::EditorDocument(
+            3,
+            Request::Anchor(
+                handle.clone(),
+                anchor::Request::Read(Query {
+                    scope: Scope::Assistance(2, 7),
+                    target: Target::Diagnostic(9, index, entry.range),
+                }),
+            ),
+        )
+    };
+    let exact = detail(0);
+    assert_eq!(
+        bytes(&exact),
+        b"\x18\x03\x0c\x03doc\x02\x00\x01\x02\x07\x02\x09\x00\x03\x03"
+    );
+    assert_eq!(decode(&bytes(&exact)), Ok(exact));
+    assert_eq!(decode(&bytes(&detail(256))), Err(DecodeError::Malformed));
+    let dense = Entry {
+        message: "x".repeat(MAX_MESSAGE_BYTES),
+        ..entry.clone()
+    };
+    for oversized in [
+        publish(vec![entry.clone(); MAX_ENTRIES + 1]),
+        publish(vec![dense.clone(); 33]),
+        publish(vec![Entry {
+            message: "x".repeat(MAX_MESSAGE_BYTES + 1),
+            ..entry.clone()
+        }]),
+    ] {
+        assert_eq!(decode(&bytes(&oversized)), Err(DecodeError::LimitExceeded));
+    }
+    for message in ["", "bad\0message"] {
+        let invalid = Entry {
+            message: message.into(),
+            ..entry.clone()
+        };
+        assert_eq!(
+            decode(&bytes(&publish(vec![invalid]))),
+            Err(DecodeError::Malformed)
+        );
+    }
+}

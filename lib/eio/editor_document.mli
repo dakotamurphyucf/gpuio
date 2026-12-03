@@ -162,6 +162,32 @@ module Anchor : sig
   val await_change : document -> after:Observation.t -> (Observation.t, Error.t) Result.t
 end
 
+module Diagnostics : sig
+  module Value = Gpuio.Editor_diagnostic
+
+  module Detail : sig
+    (** One entry in an exact applied diagnostic batch. *)
+    type t
+
+    val entry : t -> Value.Entry.t
+
+    (** Read anchor geometry without moving focus. [Anchor.await_change] on the
+        result also checks that the batch is still current. Paint invalidation,
+        replacement and placement retirement cannot carry the old message into
+        a new batch. Keep a separate caller lifetime for explicit dismissal. *)
+    val read_anchor : t -> (Anchor.Observation.t, Error.t) Result.t Bonsai.Effect.t
+  end
+
+  (** Atomically replaces the native diagnostic layer and consumes the exact
+      current assistance request. Empty clears. Invalid or superseded requests
+      do not change the displayed layer. Results maintain batch input order. *)
+  val replace
+    :  document
+    -> if_current:Assistance.Request.t
+    -> Value.Batch.t
+    -> (Detail.t list, Error.t) Result.t Bonsai.Effect.t
+end
+
 (** Applies all edits against [if_current]'s exact source revision and attached
     view. The directed selection uses post-edit UTF-8 byte offsets and cannot
     split CRLF. Validation and composition checks precede mutation. One undo

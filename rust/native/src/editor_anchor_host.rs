@@ -43,9 +43,15 @@ impl Route {
                 let (_, head) = state.bridge_selection();
                 head..head
             }
-            Target::Range(range) => {
+            Target::Range(range) | Target::Diagnostic(_, _, range) => {
                 let start = usize::try_from(range.start).map_err(|_| Error::InvalidRange)?;
                 let end = usize::try_from(range.end).map_err(|_| Error::InvalidRange)?;
+                if let Target::Diagnostic(request, index, _) = query.target
+                    && (!matches!(query.scope, Scope::Assistance(..))
+                        || !state.source_diagnostic_matches(request, index as usize, &(start..end)))
+                {
+                    return Err(Error::StaleRequest);
+                }
                 start..end
             }
         };

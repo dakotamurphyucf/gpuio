@@ -317,6 +317,44 @@ module Assistance = struct
     ;;
   end
 
+  module Diagnostic = struct
+    module Severity = struct
+      type t =
+        | Hint
+        | Info
+        | Warning
+        | Error
+      [@@deriving bin_io, equal, sexp_of]
+    end
+
+    type t =
+      { severity : Severity.t
+      ; range : Range.t
+      ; message : string
+      }
+    [@@deriving bin_io, equal]
+
+    let max_entries = 256
+    let max_message_bytes = 1_024
+    let max_batch_bytes = 32_768
+
+    let valid_entry t =
+      let bytes = String.length t.message in
+      Range.valid t.range
+      && bytes > 0
+      && bytes <= max_message_bytes
+      && (not (String.contains t.message '\000'))
+      && Stdlib.String.is_valid_utf_8 t.message
+    ;;
+
+    let valid_batch entries =
+      List.length entries <= max_entries
+      && List.for_all entries ~f:valid_entry
+      && List.sum (module Int) entries ~f:(fun entry -> String.length entry.message)
+         <= max_batch_bytes
+    ;;
+  end
+
   module Mode = struct
     type t =
       | Disabled
@@ -332,6 +370,7 @@ module Assistance = struct
       | Cancel_wait
       | Cancel of int64 * int64
       | Resolve of int64 * int64 * Reply.t
+      | Publish_diagnostics of int64 * int64 * Diagnostic.t list
     [@@deriving bin_io, equal]
 
     let valid = function
@@ -340,6 +379,8 @@ module Assistance = struct
         Int64.(view_generation > 0L && request_id > 0L)
       | Resolve (view_generation, request_id, reply) ->
         Int64.(view_generation > 0L && request_id > 0L) && Reply.valid reply
+      | Publish_diagnostics (view_generation, request_id, entries) ->
+        Int64.(view_generation > 0L && request_id > 0L) && Diagnostic.valid_batch entries
       | Configure Disabled | Trigger | Await | Cancel_wait -> true
     ;;
   end
@@ -379,11 +420,17 @@ module Anchor = struct
     type t =
       | Caret
       | Range of Assistance.Range.t
+      | Diagnostic of int64 * int * Assistance.Range.t
     [@@deriving bin_io, equal]
 
     let valid = function
       | Caret -> true
       | Range range -> Assistance.Range.valid range
+      | Diagnostic (request_id, index, range) ->
+        Int64.(request_id > 0L)
+        && index >= 0
+        && index < Assistance.Diagnostic.max_entries
+        && Assistance.Range.valid range
     ;;
   end
 
@@ -432,7 +479,8 @@ module Anchor = struct
         &&
           (match query.target with
           | Caret -> Int64.equal range.start range.end_
-          | Range expected -> Assistance.Range.equal expected range)
+          | Range expected | Diagnostic (_, _, expected) ->
+            Assistance.Range.equal expected range)
     ;;
   end
 

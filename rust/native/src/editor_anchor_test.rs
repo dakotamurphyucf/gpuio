@@ -238,6 +238,17 @@ impl Fixture {
         self.paint();
     }
 
+    fn assistance(
+        &mut self,
+        request: gpuio_protocol::editor_assistance::Request,
+    ) -> Result<Option<document::Response>, document::Error> {
+        self.cx.update(|window, cx| {
+            self.view.update(cx, |view, cx| {
+                view.editors[&self.node].assistance_request(request, 42, window, cx)
+            })
+        })
+    }
+
     fn receipts(&mut self) -> Vec<(i64, document::Response)> {
         self.cx
             .update(|_, cx| {
@@ -434,4 +445,141 @@ fn native_retained_anchor_fences_inactive_hidden_disabled_and_marked_input() {
     });
     assert_eq!(before, after);
     assert!(f.receipts().is_empty());
+}
+
+#[test]
+fn native_retained_diagnostics_publish_atomic_paint_and_retire_exact_detail() {
+    use document::Error::{InvalidRange, StaleRequest, StaleRevision};
+    use gpuio_protocol::{
+        editor_assistance as wire,
+        editor_diagnostic::{Entry, Severity},
+    };
+
+    let mut f = Fixture::new("aλz\r\nend");
+    f.activate();
+    let ack = Ok(Some(document::Response::Assistance(wire::Response::Ack)));
+    assert_eq!(
+        f.assistance(wire::Request::Configure(wire::Mode::Enabled(Some(7)))),
+        ack
+    );
+    let observe = |fixture: &mut Fixture| {
+        let Some(document::Response::Assistance(wire::Response::Observed(observation))) =
+            fixture.assistance(wire::Request::Await).unwrap()
+        else {
+            panic!("expected exact assistance request");
+        };
+        observation
+    };
+    let original = observe(&mut f);
+    let entry = |start, end, severity| Entry {
+        range: Range { start, end },
+        severity,
+        message: "details".into(),
+    };
+    let publish = |observation: &wire::Observation, entries| {
+        wire::Request::PublishDiagnostics(
+            observation.view_generation,
+            observation.request_id,
+            entries,
+        )
+    };
+    let good = [
+        entry(0, 3, Severity::Warning),
+        entry(1, 4, Severity::Error),
+        entry(6, 6, Severity::Info),
+    ];
+    let detail = |observation: &wire::Observation| Query {
+        scope: Scope::Assistance(observation.view_generation, observation.context.revision),
+        target: Target::Diagnostic(observation.request_id, 2, Range { start: 6, end: 6 }),
+    };
+    let source_before = f.edit(|state, _, _| {
+        (
+            state.value(),
+            state.bridge_selection(),
+            state.bridge_revision(),
+            state.bridge_history_bytes(),
+        )
+    });
+    for invalid in [entry(0, 2, Severity::Hint), entry(4, 5, Severity::Hint)] {
+        let mut batch = good.to_vec();
+        batch.push(invalid);
+        assert_eq!(f.assistance(publish(&original, batch)), Err(InvalidRange));
+    }
+    assert_eq!(
+        f.send(40, Request::Read(detail(&original))),
+        Err(StaleRequest)
+    );
+    assert_eq!(f.assistance(publish(&original, good.to_vec())), ack);
+    assert_eq!(
+        f.assistance(publish(&original, Vec::new())),
+        Err(StaleRequest)
+    );
+    f.paint();
+    let point = f.read(detail(&original));
+    let Observation::Visible(_, point_bounds) = point else {
+        panic!("{point:?}")
+    };
+    assert_eq!(point_bounds.width, 0.);
+    f.cx.update(|window, cx| {
+        use gpui::Hsla;
+        let colors = &gpui_base::Theme::global(cx).tokens.colors;
+        let underlines = window.painted_underlines();
+        assert_eq!(underlines.len(), 2, "{underlines:?}");
+        assert!(
+            underlines
+                .iter()
+                .any(|line| line.color == colors.destructive && line.color.a == 1.)
+        );
+        let marker = Hsla::from(gpui::rgb(0x1766ad));
+        let scale = window.scale_factor();
+        let markers: Vec<_> = window
+            .painted_quads()
+            .iter()
+            .filter(|quad| quad.background == marker.into())
+            .map(|quad| quad.bounds)
+            .collect();
+        assert_eq!(markers.len(), 1, "{markers:?}");
+        // The quad snaps to a physical pixel while the anchor uses logical coordinates.
+        assert!(
+            (f64::from(markers[0].left()) - point_bounds.x * f64::from(scale)).abs() <= 0.51,
+            "{markers:?} point x {} scale {scale}",
+            point_bounds.x
+        );
+    });
+    assert_eq!(f.assistance(wire::Request::Trigger), ack);
+    let second = observe(&mut f);
+    f.wait_command(41, Request::AwaitChange(detail(&original), point));
+    assert_eq!(f.assistance(publish(&second, Vec::new())), ack);
+    f.paint();
+    assert_eq!(
+        f.receipts(),
+        vec![(41, document::Response::Failed(StaleRequest))]
+    );
+    assert_eq!(
+        f.send(43, Request::Read(detail(&original))),
+        Err(StaleRequest)
+    );
+    f.cx.update(|window, _| assert!(window.painted_underlines().is_empty()));
+    let unchanged = f.edit(|state, _, _| {
+        (
+            state.value(),
+            state.bridge_selection(),
+            state.bridge_revision(),
+            state.bridge_history_bytes(),
+        )
+    });
+    assert_eq!(source_before, unchanged);
+
+    assert_eq!(f.assistance(wire::Request::Trigger), ack);
+    let third = observe(&mut f);
+    assert_eq!(f.assistance(publish(&third, good.to_vec())), ack);
+    let next = f.read(detail(&third));
+    f.wait_command(44, Request::AwaitChange(detail(&third), next));
+    f.edit(|state, window, cx| state.replace_text_in_range(Some(0..0), "x", window, cx));
+    f.paint();
+    assert_eq!(
+        f.receipts(),
+        vec![(44, document::Response::Failed(StaleRevision))]
+    );
+    f.cx.update(|window, _| assert!(window.painted_underlines().is_empty()));
 }

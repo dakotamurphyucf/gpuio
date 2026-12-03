@@ -20,6 +20,7 @@ impl Scope {
 pub enum Target {
     Caret,
     Range(Range),
+    Diagnostic(i64, i64, Range),
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, BinProtWrite)]
@@ -54,7 +55,9 @@ impl Observation {
                     && geometry.revision == query.scope.revision()
                     && match query.target {
                         Target::Caret => range.start == range.end,
-                        Target::Range(expected) => range == expected,
+                        Target::Range(expected) | Target::Diagnostic(_, _, expected) => {
+                            range == expected
+                        }
                     }
             }
         }

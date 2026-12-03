@@ -268,17 +268,19 @@ module Anchor = struct
     | _ -> Error Native_failure
   ;;
 
-  let read document ~(scope : Scope.t) target =
+  let read_target document ~(scope : Scope.t) target =
     if not (same_document document scope.owner)
     then Effect.return (Error Error.Stale_document)
     else (
-      let query : Anchor_wire.Query.t =
-        { scope = scope.proof; target = Value.Expert.target_to_wire target }
-      in
+      let query : Anchor_wire.Query.t = { scope = scope.proof; target } in
       request
         document.app
         (Anchor (Gpuio.Editor_document.Expert.handle_to_wire document.handle, Read query))
         ~decode:(decode document query))
+  ;;
+
+  let read document ~scope target =
+    read_target document ~scope (Value.Expert.target_to_wire target)
   ;;
 
   let await_change document ~(after : Observation.t) =
@@ -291,6 +293,38 @@ module Anchor = struct
         ~query:after.query
         ~after:after.raw
       |> decode document after.query
+  ;;
+end
+
+module Diagnostics = struct
+  module Value = Gpuio.Editor_diagnostic
+
+  module Detail = struct
+    type t =
+      { scope : Anchor.Scope.t
+      ; target : Wire.Anchor.Target.t
+      ; entry : Value.Entry.t
+      }
+
+    let entry t = t.entry
+    let read_anchor t = Anchor.read_target t.scope.owner ~scope:t.scope t.target
+  end
+
+  let replace document ~if_current batch =
+    Assistance.with_request document if_current ~f:(fun generation request_id ->
+      let entries = Value.Expert.batch_to_wire batch in
+      let open Effect.Let_syntax in
+      let%map result =
+        Assistance.command
+          document
+          (Publish_diagnostics (generation, request_id, entries))
+      in
+      Result.map result ~f:(fun () ->
+        let scope = Anchor.Scope.of_assistance if_current in
+        List.map2_exn (Value.Batch.entries batch) entries ~f:(fun entry wire ->
+          entry, wire)
+        |> List.mapi ~f:(fun index (entry, wire) ->
+          { Detail.scope; target = Diagnostic (request_id, index, wire.range); entry })))
   ;;
 end
 

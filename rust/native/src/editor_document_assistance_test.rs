@@ -11,7 +11,10 @@ fn assistance(
 ) -> Result<Option<document::Response>, document::Error> {
     window
         .update(cx, |view, native, cx| {
-            view.editors[&attachment.node].assistance_request(request, 72, native, cx)
+            view.editors
+                .get_mut(&attachment.node)
+                .unwrap()
+                .assistance_request(request, 72, native, cx)
         })
         .unwrap()
 }
@@ -206,4 +209,118 @@ pub(super) fn exercise(
             .unwrap();
         println!("GPUIO_EDITOR_ASSISTANCE_NATIVE_OK");
     }
+}
+
+#[cfg(all(target_os = "macos", feature = "native-image-tests"))]
+pub(super) fn exercise_diagnostic_paint(cx: &mut App, transport: Arc<Transport>) {
+    use gpui::Hsla;
+    use gpuio_protocol::editor_diagnostic::{Entry, Severity};
+
+    let (window, placement, initial) = open_revision_fixture(cx, transport, 0);
+    let source = "original λ glyphs\r\npoint diagnostic";
+    let snapshot = apply_source(
+        cx,
+        window,
+        placement,
+        document::Request::Edit(
+            target(&initial),
+            vec![document::Edit {
+                start: 0,
+                end: initial.text.len() as i64,
+                replacement: source.into(),
+            }],
+            EditorSelection { anchor: 0, head: 0 },
+        ),
+    );
+    window
+        .update(cx, |view, window, cx| {
+            use gpui_base::input::{SourceHighlightLayer::*, SourceHighlightSpan};
+            let base = view
+                .session
+                .borrow()
+                .tree(placement.window)
+                .unwrap()
+                .revision();
+            let result = apply(
+                &view.session,
+                placement.window,
+                base,
+                vec![Op::SetStyle(
+                    placement.node,
+                    vec![
+                        Style::Width(Length::Px(460.)),
+                        Style::Height(Length::Px(120.)),
+                    ],
+                )],
+            )
+            .unwrap();
+            view.update_editors(&result.dirty, window, cx);
+            let editor = view.editors[&placement.node].test_source_entity();
+            editor.update(cx, |state, _| {
+                for (layer, start, end, foreground) in
+                    [(Lexical, 0, 17, 0x0044ff), (Semantic, 9, 11, 0x008844)]
+                {
+                    state
+                        .set_source_highlights(
+                            layer,
+                            vec![SourceHighlightSpan {
+                                start,
+                                end,
+                                foreground,
+                            }],
+                        )
+                        .unwrap();
+                }
+            });
+        })
+        .unwrap();
+    let send = |cx: &mut App, message| assistance(cx, window, placement, message);
+    let ack = Ok(Some(document::Response::Assistance(wire::Response::Ack)));
+    assert_eq!(send(cx, Request::Configure(Mode::Enabled(None))), ack);
+    let request = observed(cx, window, placement);
+    let entry = |start, end, severity, message: &str| Entry {
+        range: wire::Range { start, end },
+        severity,
+        message: message.into(),
+    };
+    assert_eq!(
+        send(
+            cx,
+            Request::PublishDiagnostics(
+                request.view_generation,
+                request.request_id,
+                vec![
+                    entry(0, 17, Severity::Warning, "Long warning"),
+                    entry(9, 11, Severity::Error, "Overlapping error"),
+                    entry(20, 20, Severity::Info, "Point information"),
+                ]
+            )
+        ),
+        ack
+    );
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+    window
+        .update(cx, |_, window, _| {
+            let underlines = window.painted_underlines();
+            assert_eq!(underlines.len(), 3);
+            let glyphs = window.painted_monochrome_sprites();
+            for color in [0x0044ff, 0x008844] {
+                let ink = Hsla::from(gpui::rgb(color));
+                assert!(glyphs.iter().any(|glyph| glyph.color == ink));
+            }
+            if let Some(directory) = std::env::var_os("GPUIO_RETAINED_DIAGNOSTIC_CAPTURE_DIR") {
+                window
+                    .render_to_image()
+                    .expect("Metal diagnostic readback")
+                    .save(std::path::PathBuf::from(directory).join("retained-diagnostic.png"))
+                    .unwrap();
+            }
+        })
+        .unwrap();
+    assert!(read(cx, window, placement, &snapshot.guard.document) == snapshot);
+    window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    println!("GPUIO_RETAINED_DIAGNOSTIC_PAINT_OK");
 }

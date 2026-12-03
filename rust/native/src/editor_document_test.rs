@@ -998,6 +998,10 @@ pub fn run() {
                 || {
                     #[cfg(all(target_os = "macos", feature = "native-image-tests"))]
                     highlight_test::run(cx, transport.clone());
+                    #[cfg(all(target_os = "macos", feature = "native-image-tests"))]
+                    cx.update(|cx| {
+                        assistance_test::exercise_diagnostic_paint(cx, transport.clone())
+                    });
                     let assistance = cx.update(|cx| {
                         let (window, attachment, opened) =
                             open_revision_fixture(cx, transport.clone(), 4);

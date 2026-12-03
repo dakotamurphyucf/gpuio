@@ -276,5 +276,7 @@ let run_inputs () =
 let () =
   if Array.exists (Sys.get_argv ()) ~f:(String.equal "--retained-document-self-test")
   then Retained_document_test.run ()
+  else if Array.exists (Sys.get_argv ()) ~f:(String.equal "--retained-diagnostics")
+  then Editor_diagnostics_test.run ()
   else run_inputs ()
 ;;

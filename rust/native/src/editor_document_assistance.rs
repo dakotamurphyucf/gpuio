@@ -51,6 +51,10 @@ impl State {
         self.view_generation
     }
 
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
     pub fn enabled(&self) -> bool {
         matches!(self.mode, Mode::Enabled(_))
     }

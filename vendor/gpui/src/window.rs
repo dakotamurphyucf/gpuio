@@ -2712,6 +2712,12 @@ impl Window {
         self.rendered_frame.scene.quads.clone()
     }
 
+    /// Returns underlines submitted by the most recently painted frame for scene tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_underlines(&self) -> Vec<crate::Underline> {
+        self.rendered_frame.scene.underlines.clone()
+    }
+
     /// Returns retained monochrome sprites for scene-level tests. This observes
     /// the submitted scene, not GPU pixels or physical presentation.
     #[cfg(any(test, feature = "test-support"))]

@@ -265,3 +265,34 @@ same source revision. The bridge parks one waiter per placement, coalesces
 changes to the latest sample and withdraws the exact waiter on Eio
 cancellation. An unchanged paint requests no extra frame and sends no new
 result. The anchor API leaves source, undo history, selection and focus intact.
+
+## Revisioned diagnostics
+
+Build each diagnostic with `Gpuio.Editor_diagnostic.Entry.create`. A severity,
+a half-open original-byte source range, and a nonempty UTF-8 message form one
+entry. `Batch.create` keeps caller order and bounds the layer to 256 entries,
+1,024 bytes per message, and 32 KiB across all messages.
+
+Apply the batch through `Gpuio_eio.Editor_document.Diagnostics.replace` with the
+exact current assistance observation. Native validates every range against the
+same source revision before consuming the request. Invalid batches leave the old
+layer and the pending request intact. An empty batch clears the current layer.
+Publishing does not read or edit source, move focus or selection, or change undo.
+
+Higher severity wins where decorations overlap. A zero-width range paints a
+point marker without inserting a character. Both forms preserve lexical and
+semantic foregrounds. Diagnostics clear on source revision changes or when the
+caller disables or replaces its assistance generation. Existing entries remain
+distinct even when their painted spans coincide.
+
+Each returned `Detail.t` identifies one exact batch entry in caller order.
+`Detail.read_anchor` locates the result as visible window-content geometry.
+`Anchor.await_change` follows the same entry until it becomes unavailable or
+its revision, view, or batch is retired. A caller can scope its passive
+presentation and cancel that observer on explicit dismissal. Geometry and
+displayed messages should be removed as soon as their observation retires.
+
+The native text input example's `--retained-diagnostics` window shows all three
+decoration forms. Command–Shift–D (Control–Shift–D on Linux) shows the point
+detail while the editor keeps focus. Escape dismisses it. Editing the source
+retires the previous diagnostic detail.

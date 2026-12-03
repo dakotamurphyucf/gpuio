@@ -29,6 +29,7 @@ use super::{
     kind::InputModeKind,
     mask_pattern::normalize_number_input,
     mode::LayoutMode,
+    source_diagnostics::SourceDiagnostics,
     source_highlights::{self, SourceHighlights},
     undo_manager::{EditIntent, UndoManager},
 };
@@ -404,6 +405,7 @@ pub struct InputBaseState<M: InputModeKind> {
     // GPUIO bridge: native edit identity is independent of observed text equality.
     bridge_revision: i64,
     bridge_highlights: Option<Box<SourceHighlights>>,
+    bridge_diagnostics: Option<Box<SourceDiagnostics>>,
     bridge_max_bytes: Option<usize>,
     bridge_single_selection: bool,
     bridge_report_unmark: bool,
@@ -787,6 +789,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             text: "".into(),
             bridge_revision: 0,
             bridge_highlights: None,
+            bridge_diagnostics: None,
             bridge_max_bytes: None,
             bridge_single_selection: false,
             bridge_report_unmark: false,
@@ -1330,6 +1333,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     fn set_bridge_revision(&mut self, revision: i64) {
         self.bridge_revision = revision;
         self.bridge_highlights = None;
+        self.bridge_diagnostics = None;
     }
 
     fn advance_bridge_revision(&mut self) {
@@ -1338,6 +1342,31 @@ impl<M: InputModeKind> InputBaseState<M> {
                 .checked_add(1)
                 .expect("editor revision exhausted"),
         );
+    }
+
+    pub(super) fn source_diagnostics(&self) -> Option<&SourceDiagnostics> {
+        self.bridge_diagnostics.as_deref().filter(|diagnostics| {
+            diagnostics.revision == self.bridge_revision
+                && self.ime_marked_range.is_none()
+                && !self.masked
+        })
+    }
+
+    /// Match a public diagnostic detail against its exact retained batch member.
+    #[doc(hidden)]
+    pub fn source_diagnostic_matches(
+        &self,
+        request: i64,
+        index: usize,
+        range: &Range<usize>,
+    ) -> bool {
+        self.bridge_diagnostics.as_ref().is_some_and(|diagnostics| {
+            diagnostics.revision == self.bridge_revision
+                && diagnostics.request == request
+                && diagnostics
+                    .entry(index)
+                    .is_some_and(|entry| &entry.range == range)
+        })
     }
 
     pub(super) fn source_highlights(&self) -> Option<&SourceHighlights> {
@@ -10112,6 +10141,32 @@ impl InputBaseState<crate::input::EditorMode> {
             self.source_gutter_foreground = foreground;
             cx.notify();
         }
+    }
+
+    /// Set a native diagnostic layer already validated against the current source.
+    #[doc(hidden)]
+    pub fn set_source_diagnostics(
+        &mut self,
+        request: i64,
+        entries: Vec<super::SourceDiagnosticSpan>,
+        cx: &mut Context<Self>,
+    ) {
+        debug_assert!(
+            entries
+                .iter()
+                .all(|entry| self.bridge_valid_source_range(&entry.range))
+        );
+        if entries.is_empty() && self.bridge_diagnostics.is_none() {
+            return;
+        }
+        self.bridge_diagnostics = (!entries.is_empty()).then(|| {
+            Box::new(SourceDiagnostics::new(
+                self.bridge_revision,
+                request,
+                entries,
+            ))
+        });
+        cx.notify();
     }
 
     /// Create a source-code editor state.
