@@ -121,6 +121,15 @@ fn editor_information_pointer_episode_fences_old_content_even_after_return() {
         f.edit(|state, _, _| state.value().to_string()),
         "let café = get(x)"
     );
+
+    f.edit(|state, _, cx| assert!(state.bridge_select(4, 4, cx)));
+    f.paint();
+    assert_eq!(
+        f.take_information_request().trigger,
+        wire::Trigger::SelectionChanged
+    );
+    f.move_pointer(4, 5);
+    assert_eq!(f.assistance(wire::Request::Await), Ok(None));
 }
 
 #[test]

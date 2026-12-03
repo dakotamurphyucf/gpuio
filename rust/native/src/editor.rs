@@ -1109,6 +1109,9 @@ impl Instance {
         else {
             return false;
         };
+        self.route
+            .transport
+            .editor_document_change(state.observe(context.clone()));
         let Some(before) = state.pointer_byte() else {
             return false;
         };
