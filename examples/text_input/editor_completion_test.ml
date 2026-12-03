@@ -66,7 +66,12 @@ let serve clock owner =
             printf
               "GPUIO_COMPLETION_REFUSED %s\n%!"
               (Sexp.to_string_mach (Document.Error.sexp_of_t error)))
-       | Initial | Source_changed | Selection_changed | Eligibility_changed -> ());
+       | Initial
+       | Source_changed
+       | Selection_changed
+       | Eligibility_changed
+       | At_pointer _
+       | Pointer_left -> ());
       loop ()
   in
   loop ()

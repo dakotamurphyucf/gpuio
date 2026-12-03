@@ -271,6 +271,80 @@ impl Decoder<'_> {
         Ok(candidates)
     }
 
+    fn editor_information_text(&mut self, limit: usize) -> Result<String, DecodeError> {
+        let text = self.bounded_text(limit)?;
+        if text.is_empty() || text.contains('\0') {
+            return Err(DecodeError::Malformed);
+        }
+        Ok(text)
+    }
+
+    fn editor_information(&mut self) -> Result<crate::editor_information::Content, DecodeError> {
+        use crate::editor_information::{
+            Content, MAX_DOCUMENTATION_BYTES, MAX_HOVER_BYTES, MAX_LABEL_BYTES, MAX_PARAMETERS,
+            MAX_PAYLOAD_BYTES, MAX_SIGNATURES, Parameter, Signature, Signatures,
+        };
+        let signatures = match self.tag()? {
+            0 => {
+                return Ok(Content::Hover(
+                    self.editor_information_text(MAX_HOVER_BYTES)?,
+                ));
+            }
+            1 => self.count(MAX_SIGNATURES)?,
+            _ => return Err(DecodeError::Malformed),
+        };
+        let mut remaining = MAX_PAYLOAD_BYTES;
+        let mut values = Vec::with_capacity(signatures);
+        for _ in 0..signatures {
+            let label = self.editor_information_text(remaining.min(MAX_LABEL_BYTES))?;
+            if label.bytes().any(|byte| byte < 32) {
+                return Err(DecodeError::Malformed);
+            }
+            remaining -= label.len();
+            let count = self.count(MAX_PARAMETERS)?;
+            let mut parameters = Vec::with_capacity(count);
+            let mut previous = 0;
+            for _ in 0..count {
+                let start = self.int()?;
+                let end = self.int()?;
+                if start < previous
+                    || start >= end
+                    || end > label.len() as i64
+                    || !label.is_char_boundary(start as usize)
+                    || !label.is_char_boundary(end as usize)
+                {
+                    return Err(DecodeError::Malformed);
+                }
+                parameters.push(Parameter { start, end });
+                previous = end;
+            }
+            let documentation = self.option(|decoder| {
+                decoder.editor_information_text(remaining.min(MAX_DOCUMENTATION_BYTES))
+            })?;
+            remaining -= documentation.as_ref().map_or(0, String::len);
+            values.push(Signature {
+                label,
+                parameters,
+                documentation,
+            });
+        }
+        let active_signature = self.int()?;
+        let active_parameter = self.option(Self::int)?;
+        let signature = values
+            .get(active_signature as usize)
+            .ok_or(DecodeError::Malformed)?;
+        if active_parameter
+            .is_some_and(|index| index < 0 || index as usize >= signature.parameters.len())
+        {
+            return Err(DecodeError::Malformed);
+        }
+        Ok(Content::SignatureHelp(Signatures {
+            signatures: values,
+            active_signature,
+            active_parameter,
+        }))
+    }
+
     fn editor_assistance_request(
         &mut self,
     ) -> Result<crate::editor_assistance::Request, DecodeError> {
@@ -293,7 +367,7 @@ impl Decoder<'_> {
             1 => Request::Trigger,
             2 => Request::Await,
             3 => Request::CancelWait,
-            tag @ (4..=8) => {
+            tag @ (4..=10) => {
                 let view_generation = self.int()?;
                 let request_id = self.int()?;
                 if view_generation <= 0 || request_id <= 0 {
@@ -324,9 +398,17 @@ impl Decoder<'_> {
                         self.editor_completions()?,
                     ),
                     8 => Request::DismissCompletion(view_generation, request_id),
+                    9 => Request::PresentInformation(
+                        view_generation,
+                        request_id,
+                        self.option(Self::editor_source_range)?,
+                        self.editor_information()?,
+                    ),
+                    10 => Request::DismissInformation(view_generation, request_id),
                     _ => unreachable!(),
                 }
             }
+            11 => Request::TriggerAtPointer,
             _ => return Err(DecodeError::Malformed),
         })
     }

@@ -1,0 +1,202 @@
+//! Exact pointer episodes and passive assistance on a painted retained source.
+use super::*;
+use gpuio_protocol::{
+    editor_assistance as wire,
+    editor_information::{Content, Parameter, Signature, Signatures},
+};
+
+const ACK: Option<document::Response> = Some(document::Response::Assistance(wire::Response::Ack));
+
+impl Fixture {
+    fn take_information_request(&mut self) -> wire::Observation {
+        let Some(document::Response::Assistance(wire::Response::Observed(value))) =
+            self.assistance(wire::Request::Await).unwrap()
+        else {
+            panic!("expected an assistance observation");
+        };
+        value
+    }
+
+    fn ask_information(&mut self, request: wire::Request) -> wire::Observation {
+        assert_eq!(self.assistance(request), Ok(ACK));
+        self.take_information_request()
+    }
+
+    fn information(
+        &mut self,
+        at: &wire::Observation,
+        range: Option<Range>,
+        content: Content,
+    ) -> Result<Option<document::Response>, document::Error> {
+        self.assistance(wire::Request::PresentInformation(
+            at.view_generation,
+            at.request_id,
+            range,
+            content,
+        ))
+    }
+
+    fn information_anchor(&mut self) -> Option<gpui::Bounds<Pixels>> {
+        self.cx.update(|_, cx| {
+            self.view
+                .read(cx)
+                .information
+                .as_ref()
+                .and_then(|card| card.painted_anchor())
+        })
+    }
+
+    fn move_pointer(&mut self, start: i64, end: i64) {
+        let query = self.query(Target::Range(Range { start, end }));
+        let Observation::Visible(_, target) = self.read(query) else {
+            panic!("test pointer needs painted source");
+        };
+        self.cx.simulate_mouse_move(
+            point(
+                px((target.x + target.width / 3.) as f32),
+                px((target.y + target.height / 2.) as f32),
+            ),
+            None,
+            gpui::Modifiers::default(),
+        );
+        self.paint();
+    }
+}
+
+fn signature() -> Content {
+    Content::SignatureHelp(Signatures {
+        signatures: vec![Signature {
+            label: "size(été)".into(),
+            parameters: vec![Parameter { start: 5, end: 10 }],
+            documentation: Some("Returns the value's size.".into()),
+        }],
+        active_signature: 0,
+        active_parameter: Some(0),
+    })
+}
+
+#[test]
+fn editor_information_pointer_episode_fences_old_content_even_after_return() {
+    let mut f = Fixture::new("let café = get(x)");
+    f.activate();
+    assert_eq!(
+        f.assistance(wire::Request::Configure(wire::Mode::Enabled(None))),
+        Ok(ACK)
+    );
+    let hover = Content::Hover("The current source symbol.".into());
+    f.move_pointer(4, 5);
+    let first = f.ask_information(wire::Request::TriggerAtPointer);
+    assert!(matches!(first.trigger, wire::Trigger::AtPointer(4)));
+    f.paint();
+    f.move_pointer(12, 13);
+    let later = f.take_information_request();
+    assert_ne!(first.trigger, later.trigger);
+    f.move_pointer(4, 5);
+    let again = f.take_information_request();
+    assert_eq!(first.trigger, again.trigger);
+    assert_ne!(first.request_id, again.request_id);
+    let range = Some(Range { start: 4, end: 9 });
+
+    assert_eq!(
+        f.information(&first, range, hover.clone()),
+        Err(document::Error::StaleRequest)
+    );
+    assert_eq!(
+        f.information(&later, range, hover.clone()),
+        Err(document::Error::StaleRequest)
+    );
+    assert_eq!(f.information(&again, range, hover.clone()), Ok(ACK));
+    f.paint();
+    assert!(f.information_anchor().is_some());
+    f.edit(|state, window, cx| assert!(state.focus_handle(cx).is_focused(window)));
+    f.move_pointer(12, 13);
+    assert!(f.information_anchor().is_none());
+    let away = f.take_information_request();
+    assert_ne!(away.trigger, again.trigger);
+    assert_eq!(
+        f.information(&again, range, hover),
+        Err(document::Error::StaleRequest)
+    );
+    assert_eq!(
+        f.edit(|state, _, _| state.value().to_string()),
+        "let café = get(x)"
+    );
+}
+
+#[test]
+fn editor_information_signature_retains_visible_anchor_and_never_edits() {
+    let text = format!("first\nsecond\nthird\n{}", "source line\n".repeat(40));
+    let mut f = Fixture::new(&text);
+    let mut read_only = editor_config(false);
+    read_only.read_only = true;
+    f.apply(vec![Op::SetEditor(f.node, read_only)]);
+    f.activate();
+    f.edit(|state, _, cx| assert!(state.bridge_select(15, 15, cx)));
+    f.paint();
+    assert_eq!(
+        f.assistance(wire::Request::Configure(wire::Mode::Enabled(None))),
+        Ok(ACK)
+    );
+    let old = f.ask_information(wire::Request::Trigger);
+    f.edit(|state, _, cx| assert!(state.bridge_select(14, 14, cx)));
+    f.paint();
+    assert_eq!(
+        f.information(&old, None, signature()),
+        Err(document::Error::StaleRequest)
+    );
+    let current = f.ask_information(wire::Request::Trigger);
+    assert_eq!(f.information(&current, None, signature()), Ok(ACK));
+    f.paint();
+    let before = f.information_anchor().unwrap();
+    f.cx.simulate_resize(size(px(475.), px(255.)));
+    f.paint();
+    assert!(f.information_anchor().is_some());
+    f.edit(|state, _, cx| state.set_scroll_offset(point(px(0.), px(-20.)), cx));
+    f.paint();
+    let after = f.information_anchor().unwrap();
+    assert_ne!(before.origin.y, after.origin.y);
+    assert_eq!(
+        f.edit(|state, _, _| (
+            state.value().to_string(),
+            state.bridge_selection(),
+            state.bridge_history_bytes()
+        )),
+        (text.clone(), (14, 14), 0)
+    );
+
+    f.cx.simulate_keystrokes("escape");
+    f.paint();
+    assert!(f.information_anchor().is_none());
+    assert_eq!(
+        f.information(&current, None, signature()),
+        Err(document::Error::StaleRequest)
+    );
+    f.edit(|state, window, cx| assert!(state.focus_handle(cx).is_focused(window)));
+
+    let pending = f.ask_information(wire::Request::Trigger);
+    f.apply(vec![
+        Op::Splice(node(0, 1), 0, 1, vec![]),
+        Op::Remove(f.node),
+    ]);
+    f.node = node(1, 2);
+    f.apply(f.mount_ops());
+    f.activate();
+    assert_eq!(
+        f.assistance(wire::Request::Configure(wire::Mode::Enabled(None))),
+        Ok(ACK)
+    );
+    assert_eq!(
+        f.information(&pending, None, signature()),
+        Err(document::Error::StaleRequest)
+    );
+
+    f.edit(|state, window, cx| {
+        state.replace_and_mark_text_in_range(None, "日", Some(0..1), window, cx);
+    });
+    let marking = f.ask_information(wire::Request::Trigger);
+    assert_eq!(
+        f.information(&marking, None, signature()),
+        Err(document::Error::Composing)
+    );
+    assert!(f.edit(|state, _, _| state.bridge_composition()).is_some());
+}

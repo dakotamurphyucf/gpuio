@@ -5,28 +5,10 @@ use gpuio_protocol::{editor_assistance as wire, editor_completion::Candidate};
 const ACK: Option<document::Response> = Some(document::Response::Assistance(wire::Response::Ack));
 
 impl Fixture {
-    fn completion_request(
-        &mut self,
-        request: wire::Request,
-    ) -> Result<Option<document::Response>, document::Error> {
-        self.cx.update(|window, cx| {
-            self.view.update(cx, |view, cx| {
-                view.editor_assistance_request(
-                    self.handle.clone(),
-                    self.node,
-                    request,
-                    42,
-                    window,
-                    cx,
-                )
-            })
-        })
-    }
-
     fn observe_completion(&mut self) -> wire::Observation {
-        assert_eq!(self.completion_request(wire::Request::Trigger), Ok(ACK));
+        assert_eq!(self.assistance(wire::Request::Trigger), Ok(ACK));
         let Some(document::Response::Assistance(wire::Response::Observed(value))) =
-            self.completion_request(wire::Request::Await).unwrap()
+            self.assistance(wire::Request::Await).unwrap()
         else {
             panic!("missing current observation")
         };
@@ -38,7 +20,7 @@ impl Fixture {
         at: &wire::Observation,
         candidates: Vec<Candidate>,
     ) -> Result<Option<document::Response>, document::Error> {
-        self.completion_request(wire::Request::PresentCompletion(
+        self.assistance(wire::Request::PresentCompletion(
             at.view_generation,
             at.request_id,
             candidates,
@@ -89,7 +71,7 @@ fn completion_acceptance_uses_the_atomic_edit_and_keeps_native_focus() {
     f.edit(|state, _, cx| assert!(state.bridge_select(4, 4, cx)));
     f.paint();
     assert_eq!(
-        f.completion_request(wire::Request::Configure(wire::Mode::Enabled(Some(7)))),
+        f.assistance(wire::Request::Configure(wire::Mode::Enabled(Some(7)))),
         Ok(ACK)
     );
     let current = f.observe_completion();
@@ -171,7 +153,7 @@ fn completion_retires_exact_request_and_allows_native_marked_text() {
     let mut f = Fixture::new("λ c");
     f.activate();
     assert_eq!(
-        f.completion_request(wire::Request::Configure(wire::Mode::Enabled(None))),
+        f.assistance(wire::Request::Configure(wire::Mode::Enabled(None))),
         Ok(ACK)
     );
     let row = candidate("é", (5, 5));
@@ -198,7 +180,7 @@ fn completion_retires_exact_request_and_allows_native_marked_text() {
     );
     assert_eq!(f.present(&current, vec![row.clone()]), Ok(ACK));
     assert_eq!(
-        f.completion_request(wire::Request::DismissCompletion(
+        f.assistance(wire::Request::DismissCompletion(
             old.view_generation,
             old.request_id
         )),
@@ -206,8 +188,8 @@ fn completion_retires_exact_request_and_allows_native_marked_text() {
     );
     assert!(f.completion_open());
     let dismiss = wire::Request::DismissCompletion(current.view_generation, current.request_id);
-    assert_eq!(f.completion_request(dismiss.clone()), Ok(ACK));
-    assert_eq!(f.completion_request(dismiss), Err(StaleRequest));
+    assert_eq!(f.assistance(dismiss.clone()), Ok(ACK));
+    assert_eq!(f.assistance(dismiss), Err(StaleRequest));
     assert!(!f.completion_open());
     assert_eq!(f.present(&current, vec![row.clone()]), Err(StaleRequest));
 
@@ -254,7 +236,7 @@ fn completion_retires_exact_request_and_allows_native_marked_text() {
     f.apply(f.mount_ops());
     f.activate();
     assert_eq!(
-        f.completion_request(wire::Request::Configure(wire::Mode::Enabled(None))),
+        f.assistance(wire::Request::Configure(wire::Mode::Enabled(None))),
         Ok(ACK)
     );
     let current = f.observe_completion();

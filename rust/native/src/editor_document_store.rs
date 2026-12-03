@@ -319,18 +319,16 @@ impl Store {
         Ok(&mut document.assistance)
     }
 
-    pub fn assistance_is_current(
+    pub fn assistance_state(
         &self,
         handle: &Handle,
         attachment: Attachment,
-        generation: i64,
-        request: i64,
-        context: &gpuio_protocol::editor_assistance::Context,
-    ) -> bool {
-        self.get(handle).is_ok_and(|document| {
-            matches!(document.placement, Placement::Attached(actual) if actual == attachment)
-                && document.assistance.is_current(generation, request, context)
-        })
+    ) -> Result<&crate::editor_document_assistance::State, Error> {
+        let document = self.get(handle)?;
+        if !matches!(document.placement, Placement::Attached(actual) if actual == attachment) {
+            return Err(Error::StaleView);
+        }
+        Ok(&document.assistance)
     }
 
     pub fn attachment_generation(

@@ -55,6 +55,7 @@ pub mod editor_diagnostic;
 pub mod editor_document;
 pub mod editor_frame;
 pub mod editor_geometry;
+pub mod editor_information;
 pub mod editor_search;
 pub mod editor_viewport;
 pub mod extension;

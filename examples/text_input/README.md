@@ -39,8 +39,9 @@ guarded reload and recovers the dirty bytes on close. The application supplies
 backing versions without writing files. [Retained document walkthrough](retained_document_test.md)
 
 For the retained language-assistance samples, see the
-[diagnostics walkthrough](editor_diagnostics_test.md) and
-[guarded completion walkthrough](editor_completion_test.md).
+[diagnostics walkthrough](editor_diagnostics_test.md),
+[guarded completion walkthrough](editor_completion_test.md), and
+[hover and signature walkthrough](editor_information_test.md).
 
 The separate Rust `native_editor` test additionally exercises real macOS
 NSTextInputClient composition/commit and accessibility calls, clipboard,

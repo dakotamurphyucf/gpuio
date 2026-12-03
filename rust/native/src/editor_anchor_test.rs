@@ -244,7 +244,14 @@ impl Fixture {
     ) -> Result<Option<document::Response>, document::Error> {
         self.cx.update(|window, cx| {
             self.view.update(cx, |view, cx| {
-                view.editors[&self.node].assistance_request(request, 42, window, cx)
+                view.editor_assistance_request(
+                    self.handle.clone(),
+                    self.node,
+                    request,
+                    42,
+                    window,
+                    cx,
+                )
             })
         })
     }
@@ -586,3 +593,6 @@ fn native_retained_diagnostics_publish_atomic_paint_and_retire_exact_detail() {
 
 #[path = "editor_completion_test.rs"]
 mod completion;
+
+#[path = "editor_information_test.rs"]
+mod information;

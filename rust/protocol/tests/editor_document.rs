@@ -774,3 +774,73 @@ fn bounded_completion_and_its_exact_dismissal_match_ocaml() {
         assert_eq!(decode(&bytes(&invalid)), Err(DecodeError::Malformed));
     }
 }
+
+#[test]
+fn bounded_information_labels_indices_and_pointer_trigger_match_ocaml() {
+    use gpuio_protocol::{
+        editor_assistance::{Range, Request as Assistance},
+        editor_information::{
+            Content, MAX_DOCUMENTATION_BYTES, MAX_HOVER_BYTES, Parameter, Signature, Signatures,
+        },
+    };
+    let handle = Handle {
+        id: "doc".into(),
+        incarnation: 2,
+    };
+    let send = |request| Message::EditorDocument(3, Request::Assistance(handle.clone(), request));
+    let present = |content| {
+        send(Assistance::PresentInformation(
+            2,
+            9,
+            Some(Range { start: 3, end: 4 }),
+            content,
+        ))
+    };
+    let hover = present(Content::Hover("λ".into()));
+    assert_eq!(
+        bytes(&hover),
+        b"\x18\x03\x0b\x03doc\x02\x09\x02\x09\x01\x03\x04\x00\x02\xce\xbb"
+    );
+    assert_eq!(decode(&bytes(&hover)), Ok(hover));
+    let pointer = send(Assistance::TriggerAtPointer);
+    assert_eq!(bytes(&pointer), b"\x18\x03\x0b\x03doc\x02\x0b");
+    assert_eq!(decode(&bytes(&pointer)), Ok(pointer));
+    let signature = Signature {
+        label: "x(é)".into(),
+        parameters: vec![Parameter { start: 2, end: 4 }],
+        documentation: Some("The exact source parameter.".into()),
+    };
+    let help = |signatures, active_signature, active_parameter| {
+        present(Content::SignatureHelp(Signatures {
+            signatures,
+            active_signature,
+            active_parameter,
+        }))
+    };
+    let valid = help(vec![signature.clone()], 0, Some(0));
+    assert_eq!(decode(&bytes(&valid)), Ok(valid));
+    let dense = Signature {
+        documentation: Some("d".repeat(MAX_DOCUMENTATION_BYTES)),
+        ..signature.clone()
+    };
+    for message in [
+        help(vec![dense; 8], 0, Some(0)),
+        help(vec![signature.clone(); 9], 0, Some(0)),
+        present(Content::Hover("h".repeat(MAX_HOVER_BYTES + 1))),
+    ] {
+        assert_eq!(decode(&bytes(&message)), Err(DecodeError::LimitExceeded));
+    }
+    let split = Signature {
+        parameters: vec![Parameter { start: 2, end: 3 }],
+        ..signature.clone()
+    };
+    for message in [
+        help(vec![signature.clone()], -1, Some(0)),
+        help(vec![signature.clone()], 0, Some(1)),
+        help(vec![split], 0, Some(0)),
+        help(vec![], 0, None),
+        present(Content::Hover("invalid\0text".into())),
+    ] {
+        assert_eq!(decode(&bytes(&message)), Err(DecodeError::Malformed));
+    }
+}

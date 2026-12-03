@@ -1,21 +1,12 @@
 //! Window-local completion interaction. The retained editor owns source edits.
-use super::{View, choice_popup, popup};
+use super::{View, choice_popup, editor_assistance::Ticket, popup};
 use gpui::{AnyElement, App, Bounds, Context, IntoElement, Keystroke, Pixels, Window, deferred};
 use gpuio_protocol::{
-    NodeId, editor_assistance as assistance,
     editor_completion::Candidate,
-    editor_document::{Error, Handle, Response},
+    editor_document::Error,
     v1::{ChoiceAppearance, ChoiceConfig, ChoiceItem, Placement},
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc};
-
-#[derive(Clone, PartialEq, Eq)]
-struct Ticket {
-    document: Handle,
-    node: NodeId,
-    generation: i64,
-    request: i64,
-}
 
 pub(super) struct Active {
     ticket: Ticket,
@@ -37,40 +28,19 @@ impl Active {
 }
 
 impl View {
-    pub(super) fn editor_assistance_request(
+    pub(super) fn set_completion(
         &mut self,
-        document: Handle,
-        node: NodeId,
-        message: assistance::Request,
-        correlation: i64,
+        ticket: Ticket,
+        candidates: Option<Vec<Candidate>>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<Option<Response>, Error> {
-        let editor = self.editors.get(&node).ok_or(Error::StaleView)?;
-        let (generation, request, candidates) = match message {
-            assistance::Request::PresentCompletion(generation, request, candidates) => {
-                (generation, request, Some(candidates))
-            }
-            assistance::Request::DismissCompletion(generation, request) => {
-                (generation, request, None)
-            }
-            message => {
-                let result = editor.assistance_request(message, correlation, window, cx);
-                self.refresh_completion(window, cx);
-                return result;
-            }
-        };
-        let ticket = Ticket {
-            document,
-            node,
-            generation,
-            request,
-        };
+    ) -> Result<(), Error> {
         if let Some(candidates) = candidates {
+            let editor = self.editors.get(&ticket.node).ok_or(Error::StaleView)?;
             let (_, bounds) = editor.completion_anchor(
                 &ticket.document,
-                generation,
-                request,
+                ticket.generation,
+                ticket.request,
                 Some(&candidates),
                 window,
                 cx,
@@ -109,7 +79,7 @@ impl View {
         } else {
             return Err(Error::StaleRequest);
         }
-        Ok(Some(Response::Assistance(assistance::Response::Ack)))
+        Ok(())
     }
 
     fn completion_position(

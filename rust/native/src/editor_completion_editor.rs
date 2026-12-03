@@ -38,7 +38,8 @@ impl Instance {
             .session
             .borrow()
             .editor_documents
-            .assistance_is_current(handle, attachment, generation, request, &context);
+            .assistance_state(handle, attachment)?
+            .is_current(generation, request, &context);
         if !current {
             return Err(Error::StaleRequest);
         }

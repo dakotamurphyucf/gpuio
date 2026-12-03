@@ -53,6 +53,8 @@ mod diagnostics;
 mod anchor;
 #[path = "editor_completion_editor.rs"]
 mod completion;
+#[path = "editor_information_editor.rs"]
+mod information;
 
 #[cfg(all(test, feature = "native-image-tests"))]
 #[path = "editor_layout_test.rs"]
@@ -1020,6 +1022,18 @@ impl Instance {
                 progress
             }
             Request::Trigger => state.emit(assistance::Trigger::Explicit, context)?,
+            Request::TriggerAtPointer => {
+                if context.composition.is_some() {
+                    return Err(Error::Composing);
+                }
+                if !context.available || !context.focused {
+                    return Err(Error::ViewHidden);
+                }
+                let byte = editor
+                    .bridge_pointer_byte(window.mouse_position(), window)
+                    .ok_or(Error::ViewHidden)?;
+                state.emit(assistance::Trigger::AtPointer(byte as i64), context)?
+            }
             Request::CancelWait => {
                 self.route
                     .transport
@@ -1047,8 +1061,11 @@ impl Instance {
                 })?;
                 None
             }
-            Request::PresentCompletion(..) | Request::DismissCompletion(..) => {
-                unreachable!("completion commands are dispatched by the window owner")
+            Request::PresentCompletion(..)
+            | Request::DismissCompletion(..)
+            | Request::PresentInformation(..)
+            | Request::DismissInformation(..) => {
+                unreachable!("assistance surfaces are dispatched by the window owner")
             }
             Request::PublishDiagnostics(generation, id, entries) => {
                 let entries = diagnostics::admit(state, editor, generation, id, &entries)?;
@@ -1064,6 +1081,49 @@ impl Instance {
         }
         self.route.transport.editor_document_change(progress);
         Ok(Some(Response::Assistance(assistance::Response::Ack)))
+    }
+
+    pub(super) fn move_assistance_pointer(
+        &self,
+        handle: &document::Handle,
+        position: Option<gpui::Point<gpui::Pixels>>,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        let State::SourceEditor(entity) = &self.state else {
+            return false;
+        };
+        if self.document.as_deref() != Some(handle) {
+            return false;
+        }
+        let editor = entity.read(cx);
+        let context = self.route.assistance_context(editor, window, cx);
+        let current = position
+            .filter(|_| context.focused && context.available)
+            .and_then(|position| editor.bridge_pointer_byte(position, window))
+            .map(|byte| byte as i64);
+        let mut session = self.route.session.borrow_mut();
+        let Ok(state) = session
+            .editor_documents
+            .assistance(handle, self.route.attachment())
+        else {
+            return false;
+        };
+        let Some(before) = state.pointer_byte() else {
+            return false;
+        };
+        if current == Some(before) {
+            return true;
+        }
+        let trigger = current.map_or(
+            assistance::Trigger::PointerLeft,
+            assistance::Trigger::AtPointer,
+        );
+        let progress = state
+            .emit(trigger, context)
+            .unwrap_or_else(|error| state.close(error));
+        self.route.transport.editor_document_change(progress);
+        current.is_some()
     }
 
     pub(super) fn document_draft(&self, cx: &App) -> crate::editor_document_store::Draft {

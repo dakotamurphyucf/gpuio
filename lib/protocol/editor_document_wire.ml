@@ -244,6 +244,8 @@ module Assistance = struct
       | Selection_changed
       | Eligibility_changed
       | Explicit
+      | At_pointer of int
+      | Pointer_left
     [@@deriving bin_io, equal, sexp_of]
   end
 
@@ -281,6 +283,15 @@ module Assistance = struct
       Int64.(t.request_id > 0L && t.view_generation > 0L)
       && valid_caller t.caller_generation
       && Context.valid t.context
+      &&
+      match t.trigger with
+      | At_pointer offset -> valid_offset (Int64.of_int offset)
+      | Initial
+      | Source_changed
+      | Selection_changed
+      | Eligibility_changed
+      | Explicit
+      | Pointer_left -> true
     ;;
   end
 
@@ -395,6 +406,112 @@ module Assistance = struct
     ;;
   end
 
+  module Information = struct
+    let max_hover_bytes = 4_096
+    let max_label_bytes = 1_024
+    let max_documentation_bytes = 4_096
+    let max_parameters = 16
+    let max_signatures = 8
+    let max_payload_bytes = 32_768
+
+    let valid_text ~max_bytes text =
+      let bytes = String.length text in
+      bytes > 0
+      && bytes <= max_bytes
+      && Stdlib.String.is_valid_utf_8 text
+      && not (String.contains text '\000')
+    ;;
+
+    let valid_hover = valid_text ~max_bytes:max_hover_bytes
+
+    module Parameter = struct
+      type t =
+        { start : int
+        ; end_ : int
+        }
+      [@@deriving bin_io, equal]
+
+      let valid t = t.start >= 0 && t.start < t.end_ && t.end_ <= max_label_bytes
+    end
+
+    module Signature = struct
+      type t =
+        { label : string
+        ; parameters : Parameter.t list
+        ; documentation : string option
+        }
+      [@@deriving bin_io, equal]
+
+      let bytes t =
+        String.length t.label
+        + Option.value_map t.documentation ~default:0 ~f:String.length
+      ;;
+
+      let valid t =
+        let length = String.length t.label in
+        let boundary offset =
+          offset = length
+          || (offset < length && Char.to_int t.label.[offset] land 0xc0 <> 0x80)
+        in
+        let rec parameters previous count = function
+          | [] -> true
+          | (parameter : Parameter.t) :: rest ->
+            count < max_parameters
+            && Parameter.valid parameter
+            && previous <= parameter.start
+            && boundary parameter.start
+            && boundary parameter.end_
+            && parameters parameter.end_ (count + 1) rest
+        in
+        valid_text ~max_bytes:max_label_bytes t.label
+        && (not (String.exists t.label ~f:(fun c -> Char.to_int c < 32)))
+        && Option.for_all
+             t.documentation
+             ~f:(valid_text ~max_bytes:max_documentation_bytes)
+        && parameters 0 0 t.parameters
+      ;;
+    end
+
+    module Signatures = struct
+      type t =
+        { signatures : Signature.t list
+        ; active_signature : int
+        ; active_parameter : int option
+        }
+      [@@deriving bin_io, equal]
+
+      let valid t =
+        let rec fits count remaining = function
+          | [] -> true
+          | signature :: rest ->
+            let bytes = Signature.bytes signature in
+            count < max_signatures
+            && bytes <= remaining
+            && Signature.valid signature
+            && fits (count + 1) (remaining - bytes) rest
+        in
+        fits 0 max_payload_bytes t.signatures
+        && t.active_signature >= 0
+        &&
+        match List.nth t.signatures t.active_signature with
+        | None -> false
+        | Some selection ->
+          Option.for_all t.active_parameter ~f:(fun parameter ->
+            parameter >= 0 && parameter < List.length selection.parameters)
+      ;;
+    end
+
+    type t =
+      | Hover of string
+      | Signature_help of Signatures.t
+    [@@deriving bin_io, equal]
+
+    let valid = function
+      | Hover text -> valid_hover text
+      | Signature_help values -> Signatures.valid values
+    ;;
+  end
+
   module Mode = struct
     type t =
       | Disabled
@@ -413,12 +530,16 @@ module Assistance = struct
       | Publish_diagnostics of int64 * int64 * Diagnostic.t list
       | Present_completion of int64 * int64 * Completion.t list
       | Dismiss_completion of int64 * int64
+      | Present_information of int64 * int64 * Range.t option * Information.t
+      | Dismiss_information of int64 * int64
+      | Trigger_at_pointer
     [@@deriving bin_io, equal]
 
     let valid = function
       | Configure (Enabled generation) -> Observation.valid_caller generation
       | Cancel (view_generation, request_id)
-      | Dismiss_completion (view_generation, request_id) ->
+      | Dismiss_completion (view_generation, request_id)
+      | Dismiss_information (view_generation, request_id) ->
         Int64.(view_generation > 0L && request_id > 0L)
       | Resolve (view_generation, request_id, reply) ->
         Int64.(view_generation > 0L && request_id > 0L) && Reply.valid reply
@@ -427,7 +548,11 @@ module Assistance = struct
       | Present_completion (view_generation, request_id, candidates) ->
         Int64.(view_generation > 0L && request_id > 0L)
         && Completion.valid_batch candidates
-      | Configure Disabled | Trigger | Await | Cancel_wait -> true
+      | Present_information (view_generation, request_id, range, content) ->
+        Int64.(view_generation > 0L && request_id > 0L)
+        && Option.for_all range ~f:Range.valid
+        && Information.valid content
+      | Configure Disabled | Trigger | Trigger_at_pointer | Await | Cancel_wait -> true
     ;;
   end
 

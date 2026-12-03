@@ -187,6 +187,7 @@ module Assistance = struct
   ;;
 
   let trigger document = command document Trigger
+  let trigger_at_pointer document = command document Trigger_at_pointer
 
   let await document =
     let wire_handle = Gpuio.Editor_document.Expert.handle_to_wire document.handle in
@@ -348,6 +349,41 @@ module Completion = struct
         Assistance.command
           document
           (Present_completion (generation, id, Value.Expert.to_wire batch))
+      in
+      Result.map result ~f:(fun () -> { Offer.owner = document; generation; id }))
+  ;;
+end
+
+module Information = struct
+  module Value = Gpuio.Editor_information
+
+  module Offer = struct
+    type t =
+      { owner : document
+      ; generation : int64
+      ; id : int64
+      }
+
+    let dismiss t = Assistance.command t.owner (Dismiss_information (t.generation, t.id))
+  end
+
+  let present document ~if_current ~anchor information =
+    let range =
+      match anchor with
+      | Gpuio.Editor_anchor.Target.Caret -> None
+      | Range range ->
+        Some
+          { Wire.Assistance.Range.start =
+              Int64.of_int (Gpuio.Editor_assistance.Range.byte_start range)
+          ; end_ = Int64.of_int (Gpuio.Editor_assistance.Range.byte_end range)
+          }
+    in
+    Assistance.with_request document if_current ~f:(fun generation id ->
+      let open Effect.Let_syntax in
+      let%map result =
+        Assistance.command
+          document
+          (Present_information (generation, id, range, Value.Expert.to_wire information))
       in
       Result.map result ~f:(fun () -> { Offer.owner = document; generation; id }))
   ;;

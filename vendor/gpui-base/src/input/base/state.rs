@@ -4059,6 +4059,27 @@ impl<M: InputModeKind> InputBaseState<M> {
             && is_source_boundary(&self.text, range.end)
     }
 
+    /// Maps a pointer on the completed source paint to an original byte offset.
+    /// A pointer in the gutter, clipped area or beyond the painted glyphs is outside.
+    pub fn bridge_pointer_byte(&self, position: Point<Pixels>, window: &Window) -> Option<usize> {
+        let layout = self.last_layout.as_ref()?;
+        let bounds = self.last_bounds.as_ref()?;
+        if self.bridge_composition().is_some()
+            || !layout.anchor_clip?.contains(&position)
+            || position.x < bounds.left() + layout.line_number_width
+        {
+            return None;
+        }
+        let (offset, _) = self.index_for_mouse_position(position);
+        let caret = self.bridge_anchor_bounds(&(offset..offset), window).ok()?;
+        let slop = layout.line_height;
+        (position.y >= caret.top()
+            && position.y <= caret.bottom()
+            && (position.x - caret.left()).abs() <= slop
+            && self.bridge_valid_source_range(&(offset..offset)))
+        .then_some(offset)
+    }
+
     /// Bounds for a source range wholly visible in the current editor paint.
     pub fn bridge_anchor_bounds(
         &self,

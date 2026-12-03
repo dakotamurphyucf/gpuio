@@ -108,8 +108,12 @@ pub(crate) mod document_view;
 mod drag_drop;
 #[path = "editor.rs"]
 mod editor;
+#[path = "editor_assistance_host.rs"]
+mod editor_assistance;
 #[path = "editor_completion_host.rs"]
 mod editor_completion;
+#[path = "editor_information_host.rs"]
+mod editor_information;
 #[cfg(all(test, feature = "native-image-tests"))]
 #[path = "editor_privacy_test.rs"]
 mod editor_privacy_test;
@@ -339,6 +343,8 @@ struct View {
     text_shimmer_budget: crate::text_shimmer_budget::Shared,
     editors: BTreeMap<NodeId, editor::Instance>,
     completion: Option<editor_completion::Active>,
+    information: Option<editor_information::Active>,
+    assistance_pointer: Option<editor_assistance::Pointer>,
     input_content: input_content_view::State,
     root_focus: Option<gpui::FocusHandle>,
     focus: focus::Shared,
@@ -571,6 +577,8 @@ impl View {
             text_shimmer_budget: Default::default(),
             editors: BTreeMap::new(),
             completion: None,
+            information: None,
+            assistance_pointer: None,
             input_content: input_content_view::State::default(),
             root_focus: None,
             radios: BTreeMap::new(),
@@ -737,6 +745,7 @@ impl View {
             editor.refresh_document_observations(window, cx);
         }
         self.refresh_completion(window, cx);
+        self.refresh_information(false, window, cx);
     }
 
     fn has_document_anchor_waiters(&self) -> bool {
@@ -1609,6 +1618,7 @@ impl Render for View {
         let tab_focus = self.focus.clone();
         let begin_focus = self.focus.clone();
         let program_begin = cx.entity().downgrade();
+        let assistance = program_begin.clone();
         let canvas_budget = self.canvas_budget.clone();
         let chart_budget = self.chart_budget.clone();
         let text_shimmer_budget = self.text_shimmer_budget.clone();
@@ -1710,6 +1720,9 @@ impl Render for View {
                         }
                         drag_drop::install_cleanup(drag_window, window, cx);
                         input_region::install_pointer_presence(input_pointer_inside, window);
+                        let _ = assistance.update(cx, |view, cx| {
+                            view.observe_assistance_pointer(window, cx);
+                        });
                     },
                 )
                 .absolute()
@@ -1907,6 +1920,9 @@ impl Render for View {
         }
         self.sync_input_content(window, cx);
         self.sync_scrollbars(window, cx);
+        if let Some(card) = self.render_information(window, cx) {
+            root = root.child(card);
+        }
         if let Some(popup) = self.render_completion(window, cx) {
             root = root.child(popup);
         }
@@ -1925,6 +1941,8 @@ impl Render for View {
                     if program_finish
                         .update(cx, |view, _| {
                             view.completion.is_some()
+                                || view.information.is_some()
+                                || view.assistance_pointer.is_some()
                                 || view.has_document_anchor_waiters()
                                 || !view.animation_programs.is_empty()
                                 || !view.container_queries.is_empty()
@@ -1967,6 +1985,12 @@ impl Render for View {
                                 view.finish_layered_toast_paint(window, cx);
                                 view.finish_document_anchor_paint(window, cx);
                                 view.refresh_completion(window, cx);
+                                view.move_assistance_pointer(
+                                    Some(window.mouse_position()),
+                                    window,
+                                    cx,
+                                );
+                                view.refresh_information(true, window, cx);
                                 for owner in view.progresses.values() {
                                     owner.finish_frame();
                                 }

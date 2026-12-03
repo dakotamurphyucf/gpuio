@@ -399,3 +399,50 @@ let%expect_test "bounded completion and its exact dismissal match the native bri
       "\x18\x03\x0b\x03doc\x02\x08\x02\x09");
   [%expect {| |}]
 ;;
+
+let%expect_test
+    "passive information is bounded and active parameters name valid label spans"
+  =
+  let module Info = Gpuio.Editor_information in
+  let module Bridge = Gpuio_protocol.Wire in
+  let parameter ~start ~stop =
+    Info.Parameter.create ~byte_start:start ~byte_end:stop |> ok
+  in
+  let signature ?documentation parameters =
+    Info.Signature.create ~label:"x(é)" ~parameters ?documentation ()
+  in
+  let whole = parameter ~start:2 ~stop:4 in
+  let first = signature [ whole ] |> ok in
+  assert (Result.is_error (signature [ parameter ~start:2 ~stop:3 ]));
+  assert (Result.is_error (signature [ whole; whole ]));
+  let offer ?active_parameter signature_index signatures =
+    Info.Signatures.create
+      ~signatures
+      ~active_signature:signature_index
+      ?active_parameter
+      ()
+  in
+  assert (Result.is_ok (offer ~active_parameter:0 0 [ first ]));
+  assert (Result.is_error (offer ~active_parameter:1 0 [ first ]));
+  assert (Result.is_error (offer (-1) [ first ]));
+  assert (Result.is_error (offer 0 []));
+  assert (Result.is_error (offer 0 (List.init 9 ~f:(fun _ -> first))));
+  let documentation = String.make Info.Signature.max_documentation_bytes 'd' in
+  let dense = signature ~documentation [ whole ] |> ok in
+  assert (Result.is_error (offer 0 (List.init 8 ~f:(fun _ -> dense))));
+  assert (Result.is_error (Info.Hover.create ~text:"in\000valid"));
+  assert (
+    Result.is_error
+      (Info.Hover.create ~text:(String.make (Info.Hover.max_text_bytes + 1) 'h')));
+  let range : Wire.Assistance.Range.t = { start = 3L; end_ = 4L } in
+  let info = Info.Hover.create ~text:"λ" |> ok in
+  let send request =
+    Bridge.Message.encode (Editor_document (3L, Assistance (document, request))) |> ok
+  in
+  assert (
+    String.equal
+      (send (Present_information (2L, 9L, Some range, Info.Expert.to_wire (Hover info))))
+      "\x18\x03\x0b\x03doc\x02\x09\x02\x09\x01\x03\x04\x00\x02\xce\xbb");
+  assert (String.equal (send Trigger_at_pointer) "\x18\x03\x0b\x03doc\x02\x0b");
+  [%expect {| |}]
+;;

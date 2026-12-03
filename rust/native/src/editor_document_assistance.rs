@@ -170,6 +170,13 @@ impl State {
         Some((id, Response::Assistance(wire::Response::WaitCancelled)))
     }
 
+    pub fn pointer_byte(&self) -> Option<i64> {
+        match self.latest.as_ref()?.value.trigger {
+            Trigger::AtPointer(byte) => Some(byte),
+            _ => None,
+        }
+    }
+
     pub fn is_current(&self, generation: i64, request: i64, context: &Context) -> bool {
         self.latest.as_ref().is_some_and(|latest| {
             latest.value.view_generation == generation

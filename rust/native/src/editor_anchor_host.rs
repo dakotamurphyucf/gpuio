@@ -22,7 +22,7 @@ pub(super) struct Pending {
 }
 
 impl Route {
-    fn sample_anchor<M: InputModeKind>(
+    pub(super) fn sample_anchor<M: InputModeKind>(
         &self,
         state: &InputBaseState<M>,
         query: Query,

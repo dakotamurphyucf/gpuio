@@ -328,3 +328,34 @@ source change. Candidate generation and file access belong to the caller.
 Run the text input example with `--retained-completion`. Place the caret after
 the first line's `c` and press Command–Shift–J (Control–Shift–J on Linux) to try
 the delayed candidates.
+
+## Passive hover and signature help
+
+`Gpuio.Editor_information.Hover.create` accepts up to 4,096 bytes of plain
+UTF-8 text. A signature has a single-line label of up to 1,024 bytes, optional
+plain documentation of up to 4,096 bytes, and at most 16 ordered nonempty
+parameter spans. Parameter endpoints are UTF-8 byte boundaries in the label.
+`Signatures.create` admits up to eight signatures with an active signature and
+optional active parameter, within 32 KiB of combined label and documentation
+text. The card shows the active signature, highlights the active parameter and
+includes its name in accessibility.
+
+Use `Gpuio_eio.Editor_document.Information.present` with the exact current
+assistance observation and its original caret or source range. Native places a
+passive card against the visible editor anchor. Rendering, replacing or
+`Information.Offer.dismiss` leaves the editor's text, selection, focus and undo
+unchanged. Escape dismisses a visible card. Changing the input context,
+superseding the request or detaching the retained view retires it. Scrolling or
+resizing can move a card while its anchor stays visible. A clipped card anchor
+retires, and returning to the original position requires a fresh observation.
+
+`Assistance.trigger_at_pointer` starts a pointer observation on a focused,
+painted source view. It resolves an original byte position without reading the
+source into the application. For that pointer episode, a changed byte produces
+`At_pointer`; leaving the source produces `Pointer_left`. Changing native input
+context or requesting a regular observation ends the episode. The consumer can
+start a new pointer episode explicitly. Composition retires old offers and makes
+new information unavailable until native input is eligible again.
+
+The [public native sample](../../examples/text_input/editor_information_test.md)
+uses `--retained-information` to show both kinds of card with delayed replies.

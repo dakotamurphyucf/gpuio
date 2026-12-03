@@ -44,6 +44,8 @@ module Trigger : sig
     | Selection_changed
     | Eligibility_changed
     | Explicit
+    | At_pointer of int
+    | Pointer_left
   [@@deriving equal, sexp_of]
 end
 

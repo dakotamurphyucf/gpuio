@@ -12,6 +12,8 @@ pub enum Trigger {
     SelectionChanged,
     EligibilityChanged,
     Explicit,
+    AtPointer(i64),
+    PointerLeft,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, BinProtWrite)]
@@ -61,6 +63,9 @@ pub enum Request {
     PublishDiagnostics(i64, i64, Vec<crate::editor_diagnostic::Entry>),
     PresentCompletion(i64, i64, Vec<crate::editor_completion::Candidate>),
     DismissCompletion(i64, i64),
+    PresentInformation(i64, i64, Option<Range>, crate::editor_information::Content),
+    DismissInformation(i64, i64),
+    TriggerAtPointer,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, BinProtWrite)]

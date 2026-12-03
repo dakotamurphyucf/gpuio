@@ -99,6 +99,12 @@ module Assistance : sig
       The result arrives through [await]. This command never reads the source. *)
   val trigger : document -> (unit, Error.t) Result.t Bonsai.Effect.t
 
+  (** Samples the pointer against the focused editor's completed source
+      paint. Until a pointer episode leaves or is superseded, changes in its
+      source byte coalesce into the same assistance waiter. The observation
+      never copies source. *)
+  val trigger_at_pointer : document -> (unit, Error.t) Result.t Bonsai.Effect.t
+
   (** Read the latest semantic trigger on the Eio UI domain. The native placement
       retains one unread trigger and one pending request. New triggers coalesce and
       supersede older requests, including at the same source revision. There can
@@ -209,6 +215,27 @@ module Completion : sig
     :  document
     -> if_current:Assistance.Request.t
     -> Value.Batch.t
+    -> (Offer.t, Error.t) Result.t Bonsai.Effect.t
+end
+
+module Information : sig
+  module Value = Gpuio.Editor_information
+
+  module Offer : sig
+    type t
+
+    val dismiss : t -> (unit, Error.t) Result.t Bonsai.Effect.t
+  end
+
+  (** Consumes the exact request to display read-only hover or signature help.
+      The native card preserves editor focus, selection and undo. It follows a
+      visible anchor across completed layouts, and retires on escape, request,
+      pointer or eligibility change, clipping, or placement close. *)
+  val present
+    :  document
+    -> if_current:Assistance.Request.t
+    -> anchor:Gpuio.Editor_anchor.Target.t
+    -> Value.t
     -> (Offer.t, Error.t) Result.t Bonsai.Effect.t
 end
 
