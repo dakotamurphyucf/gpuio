@@ -143,8 +143,14 @@ def qualify(name, consumer):
             subprocess.run(arguments, check=True, env=env, timeout=85)
         elif name == "text_input":
             smoke_env = {**env, "RUST_BACKTRACE": "1", "RUST_LIB_BACKTRACE": "1"}
-            subprocess.run([str(executable), "--retained-assistance-smoke"],
-                           check=True, env=smoke_env, timeout=30)
+            smoke = subprocess.run([str(executable), "--retained-assistance-smoke"],
+                                   env=smoke_env, timeout=30,
+                                   text=True, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT)
+            print(smoke.stdout, end="", flush=True)
+            smoke.check_returncode()
+            if "GPUIO_ASSISTANCE_PLAIN_AND_DESCRIBED_COMPLETIONS_OK" not in smoke.stdout.splitlines():
+                raise SystemExit("Installed native consumer did not admit both completion encodings")
         else:
             mode = "--self-test" if name == "signal_studio" else "--smoke"
             subprocess.run([str(executable), mode], check=True, env=env, timeout=75)

@@ -9,8 +9,8 @@ pub use crate::toast::*;
 use crate::{HandlerId, NodeId, WindowId};
 use binprot::macros::BinProtWrite;
 
-// Exact epoch 8 adds retained editor assistance.
-pub const VERSION: i64 = 8;
+// Exact epoch 9 adds described retained editor completion requests.
+pub const VERSION: i64 = 9;
 pub const CAP_TREE: i64 = 1;
 pub const CAP_NATIVE_STYLES: i64 = 2;
 pub const CAP_FRAME_EVENTS: i64 = 4;

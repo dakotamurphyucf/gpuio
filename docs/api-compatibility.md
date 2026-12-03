@@ -22,9 +22,9 @@ labels and behavior may change during this experimental phase; recompile consume
 when updating. Do not combine an installed OCaml prefix from one revision with a
 native archive from another, even when both report the same protocol epoch.
 
-The [bridge](design/bridge-v1.md) uses encoding family v1 and an exact epoch-8
-handshake. Both runtimes reject epochs 1–6 and unknown future epochs. Epoch 7
-adds bounded source revision waits and cancellation to retained documents.
+The [bridge](design/bridge-v1.md) uses encoding family v1 and an exact epoch-9
+handshake. Both runtimes reject epochs 1–8 and unknown future epochs. Epoch 9
+adds optional trailing details to retained editor completion offers.
 The legacy capability mask stays full. Pair OCaml and native builds from the same revision.
 Library releases and application persistence use separate version boundaries.
 

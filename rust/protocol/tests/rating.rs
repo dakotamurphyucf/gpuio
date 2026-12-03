@@ -210,10 +210,10 @@ fn appearance_has_independent_bytes_and_strict_rgba_bounds() {
     }
     assert_eq!(
         hex(&encode(&Message::Hello(VERSION, CAP_RATING_APPEARANCE))),
-        "0008fc0000000000000002"
+        "0009fc0000000000000002"
     );
     assert_eq!(
         hex(&encode(&Message::Hello(VERSION, CAPABILITIES))),
-        "0008fcffffffffffffff7f"
+        "0009fcffffffffffffff7f"
     );
 }

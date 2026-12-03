@@ -34,8 +34,8 @@ module Desktop = Desktop_wire
 module Notification = Notification_wire
 module Grid_location = Grid_location_wire
 
-(* Epoch 7 adds bounded source revision waits and cancellation. *)
-let version = 8L
+(* Epoch 9 adds described retained editor completion requests. *)
+let version = 9L
 let capabilities = 9223372036854775807L
 let max_message_bytes = 1_048_576
 

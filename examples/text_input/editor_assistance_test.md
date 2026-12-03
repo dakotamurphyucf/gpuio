@@ -61,7 +61,9 @@ permissions.
 ## Qualification
 
 The automatic native smoke exercises the shared scopes and the five
-presentation paths, then exits on its own.
+presentation paths, then exits on its own. The installed consumer smoke submits
+plain and described completion offers through the matching epoch 9 native
+library and requires both admissions.
 
 ```sh
 _build/default/examples/text_input/main.exe --retained-assistance-smoke

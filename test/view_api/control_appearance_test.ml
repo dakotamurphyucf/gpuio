@@ -117,11 +117,11 @@ let%expect_test
   assert (
     String.equal
       (Wire.Message.encode (Hello (Wire.version, 1152921504606846976L)) |> ok |> hex)
-      "0008fc0000000000000010");
+      "0009fc0000000000000010");
   assert (
     String.equal
       (Wire.Message.encode (Hello (Wire.version, Wire.capabilities)) |> ok |> hex)
-      "0008fcffffffffffffff7f");
+      "0009fcffffffffffffff7f");
   print_endline "operation 67 set/reset; capability 60; independent bytes";
   [%expect {| operation 67 set/reset; capability 60; independent bytes |}]
 ;;

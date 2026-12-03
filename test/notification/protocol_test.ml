@@ -11,7 +11,7 @@ let%expect_test "notification and chart support require the paired M6 backend" =
     Bridge.Message.encode (Hello (Bridge.version, Bridge.capabilities)) |> Or_error.ok_exn
   in
   String.iter hello ~f:(fun byte -> printf "%02x" (Char.to_int byte));
-  [%expect {| 0008fcffffffffffffff7f |}]
+  [%expect {| 0009fcffffffffffffff7f |}]
 ;;
 
 let encode writer value = Bin_prot.Utils.bin_dump writer value |> Bigstring.to_string

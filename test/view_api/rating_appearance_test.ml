@@ -33,8 +33,8 @@ let%expect_test "independent appearance bytes and capability" =
     in
     assert (String.equal (hex bytes) expected));
   let hello mask = W.Message.encode (Hello (W.version, mask)) |> ok |> hex in
-  assert (String.equal (hello 144115188075855872L) "0008fc0000000000000002");
-  assert (String.equal (hello W.capabilities) "0008fcffffffffffffff7f");
+  assert (String.equal (hello 144115188075855872L) "0009fc0000000000000002");
+  assert (String.equal (hello W.capabilities) "0009fcffffffffffffff7f");
   print_endline
     "operation 64: independent colors, transparent override, default and reset; \
      capability 57";

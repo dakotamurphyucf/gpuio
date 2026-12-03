@@ -242,7 +242,7 @@ let%expect_test "rich label capability has independent bytes" =
         (Eio.Path.load Eio.Path.(Eio.Stdenv.fs env / "control-labels-hello.hex")
          |> String.strip)));
   assert (
-    String.equal (hex (Hello (Wire.version, Wire.capabilities))) "0008fcffffffffffffff7f");
+    String.equal (hex (Hello (Wire.version, Wire.capabilities))) "0009fcffffffffffffff7f");
   print_endline "capability 61 and full paired mask";
   [%expect {| capability 61 and full paired mask |}]
 ;;
