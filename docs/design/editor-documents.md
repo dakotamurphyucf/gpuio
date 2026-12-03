@@ -29,6 +29,12 @@ view lease and starts a fresh undo history, including when the caller reuses
 the same view key. Effects that require an attachment use the corresponding
 document snapshot to bind the action to that exact native view.
 
+The retained source editor uses its resolved solid, opaque background and
+foreground for the line-number gutter. The current line number uses the full
+foreground and other line numbers use a softer tint. Unspecified colors keep
+the native theme defaults. Restyling the same view preserves the attachment,
+source revision, selection, and undo history.
+
 ## Atomic edits and navigation
 
 Capture an attached snapshot with `Gpuio_eio.Editor_document.read`. Build edit

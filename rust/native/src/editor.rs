@@ -1379,6 +1379,25 @@ impl Instance {
             _ => None,
         }
     }
+    pub(super) fn project_retained_gutter(&self, style: &gpui::StyleRefinement, cx: &mut App) {
+        if self.document.is_some()
+            && let State::SourceEditor(entity) = &self.state
+        {
+            // A translucent or patterned background would be painted twice
+            // and cannot substitute for the opaque gutter covering the text.
+            let background = style
+                .background
+                .as_ref()
+                .and_then(gpui::Fill::color)
+                .and_then(|background| background.as_solid())
+                .filter(|color| color.a == 1.);
+            let foreground = style.text.color;
+            entity.update(cx, |state, cx| {
+                state.set_source_gutter_colors(background, foreground, cx)
+            });
+        }
+    }
+
     pub(super) fn element(&self) -> gpui::AnyElement {
         match &self.state {
             State::Input(entity) => entity.clone().into_any_element(),

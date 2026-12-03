@@ -2162,7 +2162,11 @@ impl<M: InputModeKind> Element for TextElement<M> {
             let other_line_runs = vec![TextRun {
                 len: line_number_len,
                 font: style.font(),
-                color: state.editor_style.muted_foreground,
+                color: state
+                    .source_gutter_foreground
+                    .map_or(state.editor_style.muted_foreground, |color| {
+                        color.opacity(0.75)
+                    }),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -2170,7 +2174,9 @@ impl<M: InputModeKind> Element for TextElement<M> {
             let current_line_runs = vec![TextRun {
                 len: line_number_len,
                 font: style.font(),
-                color: state.editor_style.foreground,
+                color: state
+                    .source_gutter_foreground
+                    .unwrap_or(state.editor_style.foreground),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -2355,7 +2361,15 @@ impl<M: InputModeKind> Element for TextElement<M> {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (focus_handle, show_cursor, disabled, selected_range, editor_style, editor_paddings) = {
+        let (
+            focus_handle,
+            show_cursor,
+            disabled,
+            selected_range,
+            editor_style,
+            editor_paddings,
+            source_gutter_background,
+        ) = {
             let state = self.state.read(cx);
             (
                 state.focus_handle.clone(),
@@ -2367,6 +2381,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
                     .unwrap_or(*state.active_selection()),
                 state.editor_style.clone(),
                 state.editor_paddings,
+                state.source_gutter_background,
             )
         };
         let focused = focus_handle.is_focused(window);
@@ -2619,8 +2634,8 @@ impl<M: InputModeKind> Element for TextElement<M> {
             // Always give it an opaque editor background when the theme does not
             // provide a dedicated gutter color, and cover the complete gutter so
             // text cannot show through its right-side spacing/fold-icon area.
-            let gutter_bg = editor_style
-                .editor_gutter_background
+            let gutter_bg = source_gutter_background
+                .or(editor_style.editor_gutter_background)
                 .unwrap_or(editor_background);
             let gutter_bounds = editor_gutter_bounds(
                 input_bounds,

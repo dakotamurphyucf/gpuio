@@ -5,7 +5,7 @@
 use gpui::TextAlign;
 use gpui::{
     Action, App, AppContext, Bounds, ClipboardItem, Context, Edges, Entity, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
+    EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
     Render, ScrollHandle, ScrollWheelEvent, SharedString, Styled as _, Subscription,
     UTF16Selection, Window, actions, div, point, prelude::FluentBuilder as _, px,
@@ -480,6 +480,8 @@ pub struct InputBaseState<M: InputModeKind> {
     /// is rebuilt at the top of every render, which is what keeps it current
     /// when the palette changes after the state was built.
     pub(super) editor_style: InputEditorStyle,
+    pub(super) source_gutter_background: Option<Hsla>,
+    pub(super) source_gutter_foreground: Option<Hsla>,
     pub(super) line_number_offset: usize,
     /// What a consumer projected, kept verbatim so that resolution never
     /// consumes its own output: resolving in place would fill the unset
@@ -842,6 +844,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             mask_pattern: MaskPattern::default(),
             mask_pattern_set: false,
             editor_style: InputEditorStyle::default(),
+            source_gutter_background: None,
+            source_gutter_foreground: None,
             line_number_offset: 0,
             projected_editor_style: InputEditorStyle::default(),
             diagnostic_popover: None,
@@ -10091,6 +10095,23 @@ impl InputBaseState<crate::input::EditorMode> {
             self.bridge_highlights = None;
         }
         Ok(())
+    }
+
+    /// Project the resolved appearance of the retained editor onto its gutter.
+    #[doc(hidden)]
+    pub fn set_source_gutter_colors(
+        &mut self,
+        background: Option<Hsla>,
+        foreground: Option<Hsla>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.source_gutter_background != background
+            || self.source_gutter_foreground != foreground
+        {
+            self.source_gutter_background = background;
+            self.source_gutter_foreground = foreground;
+            cx.notify();
+        }
     }
 
     /// Create a source-code editor state.
