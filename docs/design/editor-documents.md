@@ -198,3 +198,38 @@ accessibility cells and the AppKit range frame.
 [Native text input example](../../examples/text_input/README.md)
 
 [Native source editor qualification](../evidence/native-source-editor-qualification.md)
+
+## Asynchronous assistance
+
+Enable `Gpuio_eio.Editor_document.Assistance` on an attached retained source
+editor. An Eio fiber in the consumer scope reads semantic observations through
+`await`. Configure emits an initial observation and `trigger` requests an
+explicit observation. Native source, selection, focus, availability and
+composition changes produce subsequent observations. The editor observes
+placement and input state without serializing the source. Use
+`Editor_document.read` if a producer needs bytes, and compare its document
+incarnation and source revision with the observation before using them.
+Native result admission also checks the retained placement and input context.
+
+Each retained placement holds one newest request, one unread copy of its
+metadata and one parked reader. A burst coalesces to the newest observation,
+which supersedes the earlier request even at the same source revision. The
+reader receives an opaque observation with the document incarnation, placement
+generation, request identity, optional caller generation, original UTF-8 byte
+selection/caret, focus, availability and composition. A second parked reader
+returns `Busy`. Eio cancellation withdraws that exact wait. A detached
+placement returns `Stale_view` to its reader, a closed application returns
+`Closed`, and a remount starts with assistance disabled. Reapply configuration
+when the caller's source mapping changes.
+
+`cancel` and `resolve` take the exact observation. Native rechecks the current
+placement and current input context, then consumes only the matching request.
+A late, repeated or superseded operation returns `Stale_request` and leaves any
+replacement available. Composing or unavailable placements cannot admit a result.
+A reply can contain at most 64 KiB of UTF-8 without NUL and 128 half-open ranges.
+Endpoints use original source bytes and must be within the source and at
+Unicode scalar and CRLF boundaries. An invalid range leaves the current
+request available for correction. `Limit_exceeded` covers exhausted native
+identity or bridge capacity, and constructors reject over-limit payloads
+before transport. A successful resolve acknowledges admission. It performs
+no edit, displays no result and grants no future mutation authority.

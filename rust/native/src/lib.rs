@@ -109,6 +109,7 @@ mod carousel_track_motion;
 pub mod carousel_track_state;
 mod carousel_track_wheel;
 mod editor_accessibility;
+mod editor_document_assistance;
 mod editor_document_store;
 pub mod image_host;
 pub mod list_index;

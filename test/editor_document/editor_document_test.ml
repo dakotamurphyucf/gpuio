@@ -229,3 +229,52 @@ let%expect_test "highlight spans are opaque, bounded and disjoint" =
   assert (Result.is_error (Highlight.Spans.create (batch (limit + 1))));
   [%expect {| |}]
 ;;
+
+let%expect_test "assistance reply shape and exact engine payload" =
+  let module Assistance = Gpuio.Editor_assistance in
+  let module Value = Wire.Assistance in
+  let module Bridge = Gpuio_protocol.Wire in
+  let range = Assistance.Range.create ~byte_start:3 ~byte_end:5 |> ok in
+  assert (Result.is_error (Assistance.Range.create ~byte_start:3 ~byte_end:2));
+  assert (Result.is_error (Assistance.Range.create ~byte_start:(-1) ~byte_end:0));
+  assert (Result.is_error (Assistance.Caller_generation.of_int64 (-1L)));
+  let max = Assistance.Reply.max_text_bytes in
+  let ranges = List.init Assistance.Reply.max_ranges ~f:(fun _ -> range) in
+  assert (Result.is_ok (Assistance.Reply.create ~text:(String.make max 'x') ~ranges));
+  assert (
+    Result.is_error (Assistance.Reply.create ~text:(String.make (max + 1) 'x') ~ranges));
+  assert (Result.is_error (Assistance.Reply.create ~text:"a\000b" ~ranges:[]));
+  assert (Result.is_error (Assistance.Reply.create ~text:"\255" ~ranges:[]));
+  assert (Result.is_error (Assistance.Reply.create ~text:"a" ~ranges:(range :: ranges)));
+  let reply = Assistance.Reply.create ~text:"λ" ~ranges:[ range ] |> ok in
+  let command =
+    Bridge.Message.Editor_document
+      (3L, Assistance (document, Resolve (2L, 9L, Assistance.Expert.reply_to_wire reply)))
+  in
+  assert (
+    String.equal
+      (Bridge.Message.encode command |> ok)
+      "\x18\x03\x0b\x03doc\x02\x05\x02\x09\x02\xce\xbb\x01\x03\x05");
+  assert (
+    Result.is_error
+      (Bridge.Message.encode
+         (Editor_document (3L, Assistance (document, Cancel (0L, 9L))))));
+  let encoded_native =
+    "\x01\x52\x03\x0b\x01\x09\x02\x01\x06\x07\x03\x01\x00\x01\x01\x02"
+  in
+  (match Bridge.Event.decode encoded_native |> ok with
+   | [ Editor_document_response (3L, Assistance (Observed observation)) ] ->
+     assert (Int64.equal observation.request_id 9L);
+     assert (Int64.equal observation.view_generation 2L);
+     assert (Option.equal Int64.equal observation.caller_generation (Some 6L));
+     assert (Value.Trigger.equal observation.trigger Selection_changed);
+     let context = Assistance.Expert.context_of_wire observation.context |> ok in
+     assert (Int.equal (Assistance.Context.caret_byte context) 1);
+     assert (Assistance.Context.focused context && Assistance.Context.available context)
+   | _ -> assert false);
+  let malformed =
+    String.mapi encoded_native ~f:(fun i char -> if i = 6 then '\000' else char)
+  in
+  assert (Result.is_error (Bridge.Event.decode malformed));
+  [%expect {| |}]
+;;

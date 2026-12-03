@@ -319,26 +319,36 @@ module Expert = struct
   let editor_document t request =
     Bonsai.Effect.Expert.of_fun ~f:(fun ~callback ->
       match request with
-      | Wire.Editor_document.Request.Await_changes _ | Cancel_changes ->
+      | Wire.Editor_document.Request.Await_changes _ | Cancel_changes
+      | Assistance (_, (Await | Cancel_wait)) ->
         callback (Wire.Editor_document.Response.Failed Native_failure)
       | _ -> ignore (request_editor_document t request ~complete:callback : int64 option))
   ;;
 
-  let await_editor_document_change t document ~after =
+  let await_editor_document t ~request ~cancel =
     Eio.Fiber.check ();
     let response, resolver = Eio.Promise.create () in
-    let id =
-      request_editor_document
-        t
-        (Await_changes (document, after))
-        ~complete:(Eio.Promise.resolve resolver)
-    in
+    let id = request_editor_document t request ~complete:(Eio.Promise.resolve resolver) in
     Exn.protect
       ~f:(fun () -> Eio.Promise.await response)
       ~finally:(fun () ->
         Option.iter id ~f:(fun id ->
           if Map.mem t.editor_documents id && not t.stopping
-          then queue t (Editor_document (id, Cancel_changes))))
+          then queue t (Editor_document (id, cancel))))
+  ;;
+
+  let await_editor_document_change t document ~after =
+    await_editor_document
+      t
+      ~request:(Await_changes (document, after))
+      ~cancel:Cancel_changes
+  ;;
+
+  let await_editor_assistance t document =
+    await_editor_document
+      t
+      ~request:(Assistance (document, Await))
+      ~cancel:(Assistance (document, Cancel_wait))
   ;;
 
   let desktop t request =

@@ -95,3 +95,13 @@ reports `Closed` when run after its window closes. During app shutdown, a parked
 window-scoped waiter receives Eio cancellation. A wait protected from
 cancellation receives the typed `Closed` response. Both were admitted and
 parked before shutdown.
+
+## Asynchronous assistance
+
+`exercise_assistance` enables assistance on the real first retained editor and
+reads an observation in the app's Eio scope. It cancels the initial request,
+parks a reader, confirms a second reader receives `Busy` and cancels the parked
+fiber. A new reader receives the next explicit observation at the same source
+revision. The old reply returns `Stale_request`, while the replacement is
+admitted once. Disabling the feature stops delivery and the complete document
+snapshot stays identical. The fixture prints `GPUIO_EDITOR_ASSISTANCE_OK`.

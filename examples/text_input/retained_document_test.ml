@@ -272,6 +272,81 @@ let parked_wait ~sw owner after =
   outcome
 ;;
 
+let exercise_assistance app ~clock owner =
+  let module Assistance = Document.Assistance in
+  let module Value = Assistance.Value in
+  change_task app (fun () ->
+    Eio.Time.Timeout.run_exn (Eio.Time.Timeout.seconds clock 8.) (fun () ->
+      let configure mode = await_effect (document (Assistance.configure owner mode)) in
+      let trigger () = await_effect (document (Assistance.trigger owner)) in
+      let pending () =
+        Result.ok_or_failwith
+          (Result.map_error (Assistance.await owner) ~f:(fun error ->
+             Sexp.to_string_hum (Document.Error.sexp_of_t error)))
+      in
+      let caller = Value.Caller_generation.of_int64 17L |> Or_error.ok_exn in
+      configure (Enabled (Some caller));
+      let original = pending () in
+      let request_revision request =
+        Assistance.Request.context request |> Value.Context.revision
+      in
+      assert (
+        Option.equal
+          Value.Caller_generation.equal
+          (Assistance.Request.caller_generation original)
+          (Some caller));
+      assert (
+        Gpuio.Editor_document.Handle.equal
+          (Assistance.Request.document original)
+          (Document.handle owner));
+      let before = await_effect (document (Document.read owner)) in
+      assert (Input.Revision.equal (revision before) (request_revision original));
+      let reply =
+        let range = Value.Range.create ~byte_start:4 ~byte_end:6 |> Or_error.ok_exn in
+        Value.Reply.create ~text:"checked" ~ranges:[ range ] |> Or_error.ok_exn
+      in
+      await_effect (document (Assistance.cancel owner original));
+      Eio.Switch.run (fun sw ->
+        let context, start = Eio.Promise.create () in
+        let cancelled, mark_cancelled = Eio.Promise.create () in
+        Eio.Fiber.fork ~sw (fun () ->
+          Eio.Cancel.sub (fun context ->
+            Eio.Promise.resolve start context;
+            match Assistance.await owner with
+            | exception Eio.Cancel.Cancelled _ -> Eio.Promise.resolve mark_cancelled ()
+            | _ -> failwith "assistance waiter was not cancelled"));
+        let context = Eio.Promise.await context in
+        expect_edit_error (Assistance.await owner) Busy;
+        Eio.Cancel.cancel context Exit;
+        Eio.Promise.await cancelled;
+        let started, mark_started = Eio.Promise.create () in
+        let result, deliver = Eio.Promise.create () in
+        Eio.Fiber.fork ~sw (fun () ->
+          Eio.Promise.resolve mark_started ();
+          Eio.Promise.resolve deliver (pending ()));
+        Eio.Promise.await started;
+        expect_edit_error (Assistance.await owner) Busy;
+        trigger ();
+        let replacement = Eio.Promise.await result in
+        assert (Value.Trigger.equal Explicit (Assistance.Request.trigger replacement));
+        assert (
+          Input.Revision.equal (request_revision original) (request_revision replacement));
+        assert (
+          Value.Request_id.compare
+            (Assistance.Request.id original)
+            (Assistance.Request.id replacement)
+          < 0);
+        expect_edit_error
+          (await_effect (Assistance.resolve owner original reply))
+          Stale_request;
+        await_effect (document (Assistance.resolve owner replacement reply)));
+      configure Disabled;
+      expect_edit_error (Assistance.await owner) Assistance_disabled;
+      let after = await_effect (document (Document.read owner)) in
+      assert (Gpuio.Editor_document.Snapshot.equal (snapshot before) (snapshot after));
+      print_endline "GPUIO_EDITOR_ASSISTANCE_OK"))
+;;
+
 let exercise_changes app owner detached =
   change_task app (fun () ->
     let initial = await_effect (document (Changes.resnapshot owner)) in
@@ -452,6 +527,7 @@ let exercise
       assert (String.equal (text other) "let β = 3");
       assert (Value.Status.equal (status initial) Clean))
   in
+  let%bind () = exercise_assistance app ~clock first in
   let%bind () = exercise_edit_policy first initial ~set_policy ~settle in
   let%bind initial = exercise_edits first initial ~undo_or_redo:(command first_view) in
   let%bind save = document (Document.prepare_save first) in

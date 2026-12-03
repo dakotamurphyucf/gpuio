@@ -228,7 +228,134 @@ module Error = struct
     | Invalid_selection
     | Not_editable
     | View_hidden
+    | Stale_request
+    | Assistance_disabled
   [@@deriving bin_io, equal, sexp_of]
+end
+
+module Assistance = struct
+  let max_reply_bytes = 65_536
+  let max_reply_ranges = 128
+
+  module Trigger = struct
+    type t =
+      | Initial
+      | Source_changed
+      | Selection_changed
+      | Eligibility_changed
+      | Explicit
+    [@@deriving bin_io, equal, sexp_of]
+  end
+
+  module Context = struct
+    type t =
+      { revision : int64
+      ; selection : Editor_wire.Selection.t
+      ; composition : Editor_wire.Selection.t option
+      ; focused : bool
+      ; available : bool
+      }
+    [@@deriving bin_io, equal]
+
+    let valid t =
+      Int64.(t.revision >= 0L)
+      && valid_selection t.selection
+      && Option.for_all t.composition ~f:(fun ({ anchor; head } as range) ->
+        valid_selection range && Int64.(anchor <= head))
+    ;;
+  end
+
+  module Observation = struct
+    type t =
+      { request_id : int64
+      ; view_generation : int64
+      ; caller_generation : int64 option
+      ; context : Context.t
+      ; trigger : Trigger.t
+      }
+    [@@deriving bin_io, equal]
+
+    let valid_caller = Option.for_all ~f:(fun generation -> Int64.(generation >= 0L))
+
+    let valid t =
+      Int64.(t.request_id > 0L && t.view_generation > 0L)
+      && valid_caller t.caller_generation
+      && Context.valid t.context
+    ;;
+  end
+
+  module Range = struct
+    type t =
+      { start : int64
+      ; end_ : int64
+      }
+    [@@deriving bin_io, equal, sexp_of]
+
+    let valid t = valid_offset t.start && valid_offset t.end_ && Int64.(t.start <= t.end_)
+  end
+
+  module Reply = struct
+    type t =
+      { text : string
+      ; ranges : Range.t list
+      }
+    [@@deriving bin_io, equal]
+
+    let valid_text text =
+      String.length text <= max_reply_bytes
+      && Stdlib.String.is_valid_utf_8 text
+      && not (String.contains text '\000')
+    ;;
+
+    let valid t =
+      let rec valid_ranges count = function
+        | [] -> true
+        | range :: rest ->
+          count < max_reply_ranges && Range.valid range && valid_ranges (count + 1) rest
+      in
+      valid_text t.text && valid_ranges 0 t.ranges
+    ;;
+  end
+
+  module Mode = struct
+    type t =
+      | Disabled
+      | Enabled of int64 option
+    [@@deriving bin_io, equal]
+  end
+
+  module Request = struct
+    type t =
+      | Configure of Mode.t
+      | Trigger
+      | Await
+      | Cancel_wait
+      | Cancel of int64 * int64
+      | Resolve of int64 * int64 * Reply.t
+    [@@deriving bin_io, equal]
+
+    let valid = function
+      | Configure (Enabled generation) -> Observation.valid_caller generation
+      | Cancel (view_generation, request_id) ->
+        Int64.(view_generation > 0L && request_id > 0L)
+      | Resolve (view_generation, request_id, reply) ->
+        Int64.(view_generation > 0L && request_id > 0L) && Reply.valid reply
+      | Configure Disabled | Trigger | Await | Cancel_wait -> true
+    ;;
+  end
+
+  module Response = struct
+    type t =
+      | Ack
+      | Observed of Observation.t
+      | Wait_cancelled
+    [@@deriving bin_io, equal]
+
+    let valid = function
+      | Observed observation -> Observation.valid observation
+      | Ack | Wait_cancelled -> true
+    ;;
+  end
 end
 
 module Request = struct
@@ -244,6 +371,7 @@ module Request = struct
     | Await_changes of Handle.t * int64
     | Cancel_changes
     | Set_highlights of Target.t * Highlight.Layer.t * Highlight.Span.t list
+    | Assistance of Handle.t * Assistance.Request.t
   [@@deriving bin_io, equal]
 
   let sexp_of_t = function
@@ -258,6 +386,7 @@ module Request = struct
     | Await_changes _ -> Atom "Await_changes"
     | Cancel_changes -> Atom "Cancel_changes"
     | Set_highlights _ -> Atom "Set_highlights"
+    | Assistance _ -> Atom "Assistance"
   ;;
 
   let valid = function
@@ -266,6 +395,8 @@ module Request = struct
     | Navigate (target, _, selection) -> Target.valid target && valid_selection selection
     | Await_changes (handle, after) -> Handle.valid handle && Int64.(after >= 0L)
     | Set_highlights (target, _, spans) -> Target.valid target && Highlight.valid spans
+    | Assistance (handle, request) ->
+      Handle.valid handle && Assistance.Request.valid request
     | Open _
     | Read _
     | Prepare_save _
@@ -289,6 +420,7 @@ module Response = struct
     | Resnapshot_required
     | Changes_cancelled
     | Highlights_set
+    | Assistance of Assistance.Response.t
   [@@deriving bin_io, equal]
 
   let sexp_of_t = function
@@ -303,5 +435,6 @@ module Response = struct
     | Resnapshot_required -> Atom "Resnapshot_required"
     | Changes_cancelled -> Atom "Changes_cancelled"
     | Highlights_set -> Atom "Highlights_set"
+    | Assistance _ -> Atom "Assistance"
   ;;
 end

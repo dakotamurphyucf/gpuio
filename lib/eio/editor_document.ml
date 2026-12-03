@@ -117,6 +117,107 @@ module Changes = struct
   ;;
 end
 
+module Assistance = struct
+  module Value = Gpuio.Editor_assistance
+  module Expert = Value.Expert
+
+  module Request = struct
+    type t =
+      { owner : document
+      ; id : Value.Request_id.t
+      ; view_generation : Value.View_generation.t
+      ; caller_generation : Value.Caller_generation.t option
+      ; context : Value.Context.t
+      ; trigger : Value.Trigger.t
+      }
+
+    let document t = handle t.owner
+    let id t = t.id
+    let view_generation t = t.view_generation
+    let caller_generation t = t.caller_generation
+    let context t = t.context
+    let trigger t = t.trigger
+
+    let of_wire
+          owner
+          ({ request_id; view_generation; caller_generation; context; trigger } :
+            Expert.Wire.Observation.t)
+      =
+      let open Or_error.Let_syntax in
+      let%map id = Expert.request_id_of_wire request_id
+      and view_generation = Expert.view_generation_of_wire view_generation
+      and caller_generation =
+        match caller_generation with
+        | None -> Ok None
+        | Some generation ->
+          Or_error.map (Expert.caller_of_wire generation) ~f:Option.some
+      and context = Expert.context_of_wire context in
+      { owner
+      ; id
+      ; view_generation
+      ; caller_generation
+      ; context
+      ; trigger = Expert.trigger_of_wire trigger
+      }
+    ;;
+  end
+
+  module Mode = struct
+    type t =
+      | Disabled
+      | Enabled of Value.Caller_generation.t option
+  end
+
+  let command t action =
+    request
+      t.app
+      (Assistance (Gpuio.Editor_document.Expert.handle_to_wire t.handle, action))
+      ~decode:(function
+        | Assistance Ack -> Ok ()
+        | _ -> Error Native_failure)
+  ;;
+
+  let configure document (mode : Mode.t) =
+    let mode : Expert.Wire.Mode.t =
+      match mode with
+      | Disabled -> Disabled
+      | Enabled caller -> Enabled (Option.map caller ~f:Expert.caller_to_wire)
+    in
+    command document (Configure mode)
+  ;;
+
+  let trigger document = command document Trigger
+
+  let await document =
+    let wire_handle = Gpuio.Editor_document.Expert.handle_to_wire document.handle in
+    match App.Expert.await_editor_assistance document.app wire_handle with
+    | Failed error -> Error (Gpuio.Editor_document.Expert.error_of_wire error)
+    | Assistance (Observed observation) ->
+      Result.map_error (Request.of_wire document observation) ~f:(fun _ ->
+        Error.Native_failure)
+    | _ -> Error Native_failure
+  ;;
+
+  let with_request document (request : Request.t) ~f =
+    if same_document document request.owner
+    then
+      f
+        (Expert.view_generation_to_wire request.view_generation)
+        (Expert.request_id_to_wire request.id)
+    else Effect.return (Error Error.Stale_document)
+  ;;
+
+  let cancel document request =
+    with_request document request ~f:(fun generation id ->
+      command document (Cancel (generation, id)))
+  ;;
+
+  let resolve document request reply =
+    with_request document request ~f:(fun generation id ->
+      command document (Resolve (generation, id, Expert.reply_to_wire reply)))
+  ;;
+end
+
 let request_placement t ~(if_current : Snapshot.t) ~message ~decode =
   if not (same_document t if_current.owner)
   then Effect.return (Error Error.Stale_document)

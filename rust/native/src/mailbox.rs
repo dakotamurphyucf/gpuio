@@ -143,7 +143,8 @@ fn event_bytes(event: &Event) -> usize {
                 | Response::RevisionAdvanced(_)
                 | Response::ResnapshotRequired
                 | Response::ChangesCancelled
-                | Response::HighlightsSet => 0,
+                | Response::HighlightsSet
+                | Response::Assistance(_) => 0,
             }
         }
         Event::EditorDocumentMountRejected(_, _, handle, _) => handle.id.len(),
@@ -289,7 +290,14 @@ impl Mailbox {
         }
         let expects_response = !matches!(
             &message,
-            Message::EditorDocument(_, gpuio_protocol::editor_document::Request::CancelChanges)
+            Message::EditorDocument(
+                _,
+                gpuio_protocol::editor_document::Request::CancelChanges
+                    | gpuio_protocol::editor_document::Request::Assistance(
+                        _,
+                        gpuio_protocol::editor_assistance::Request::CancelWait
+                    )
+            )
         );
         if self.commands.len() >= MAX_COMMANDS
             || self.command_bytes + bytes > MAX_COMMAND_BYTES

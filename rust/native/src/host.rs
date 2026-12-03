@@ -729,6 +729,9 @@ impl View {
         self.sync_choice_pickers(dirty, window, cx);
         self.sync_input_content(window, cx);
         self.sync_scrollbars(window, cx);
+        for editor in self.editors.values() {
+            editor.refresh_assistance(window, cx);
+        }
     }
 
     fn editor_document_request(
@@ -2394,6 +2397,30 @@ pub fn run(transport: Arc<Transport>) {
                                 Request::CancelChanges => {
                                     let progress = session.borrow_mut().editor_documents.cancel_changes(correlation);
                                     transport.editor_document_change(progress);
+                                    continue;
+                                }
+                                Request::Assistance(handle, request) => {
+                                    use gpuio_protocol::editor_assistance::Request as Assistance;
+                                    let withdrawing = matches!(request, Assistance::CancelWait);
+                                    let response = (|| {
+                                        let attachment = {
+                                            let session = session.borrow();
+                                            session.check_ready().map_err(|_| Error::Closed)?;
+                                            session.editor_documents.attachment(&handle)?.ok_or(Error::StaleView)?
+                                        };
+                                        let window = windows.get(&attachment.window).ok_or(Error::Closed)?;
+                                        window
+                                            .update(cx, |view, window, cx| {
+                                                view.editors.get(&attachment.node)
+                                                    .ok_or(Error::StaleView)?
+                                                    .assistance_request(request, correlation, window, cx)
+                                            })
+                                            .map_err(|_| Error::Closed)?
+                                    })();
+                                    if !withdrawing {
+                                        let response = response.unwrap_or_else(|error| Some(Response::Failed(error)));
+                                        transport.editor_document_change(response.map(|response| (correlation, response)));
+                                    }
                                     continue;
                                 }
                                 request => request,

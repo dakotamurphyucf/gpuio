@@ -70,6 +70,58 @@ module Changes : sig
   val await : document -> after:Cursor.t -> (t, Error.t) Result.t
 end
 
+module Assistance : sig
+  module Value = Gpuio.Editor_assistance
+
+  module Request : sig
+    (** An exact native observation owned by the document and its mounted view. *)
+    type t
+
+    val document : t -> Gpuio.Editor_document.Handle.t
+    val id : t -> Value.Request_id.t
+    val view_generation : t -> Value.View_generation.t
+    val caller_generation : t -> Value.Caller_generation.t option
+    val context : t -> Value.Context.t
+    val trigger : t -> Value.Trigger.t
+  end
+
+  module Mode : sig
+    type t =
+      | Disabled
+      | Enabled of Value.Caller_generation.t option
+  end
+
+  (** Enable metadata delivery on the current retained placement. An actual
+      generation change invalidates old requests. A remount starts disabled. *)
+  val configure : document -> Mode.t -> (unit, Error.t) Result.t Bonsai.Effect.t
+
+  (** Request an explicit native observation on the current enabled placement.
+      The result arrives through [await]. This command never reads the source. *)
+  val trigger : document -> (unit, Error.t) Result.t Bonsai.Effect.t
+
+  (** Read the latest semantic trigger on the Eio UI domain. The native placement
+      retains one unread trigger and one pending request. New triggers coalesce and
+      supersede older requests, including at the same source revision. There can
+      be one parked waiter per placement. A second receives [Busy]. Eio
+      cancellation withdraws that exact waiter. Detach wakes a parked reader with
+      [Stale_view], and application closure returns [Closed]. Use [read] separately
+      when a producer needs the source. *)
+  val await : document -> (Request.t, Error.t) Result.t
+
+  (** Withdraw this exact pending request. A superseded or already consumed
+      request returns [Stale_request] and leaves its replacement intact. *)
+  val cancel : document -> Request.t -> (unit, Error.t) Result.t Bonsai.Effect.t
+
+  (** Validate against the live placement, request identity and original source
+      boundaries, then consume this exact request once. Failure has no effect on
+      a newer request. A successful receipt does not edit or paint source. *)
+  val resolve
+    :  document
+    -> Request.t
+    -> Value.Reply.t
+    -> (unit, Error.t) Result.t Bonsai.Effect.t
+end
+
 (** Applies all edits against [if_current]'s exact source revision and attached
     view. The directed selection uses post-edit UTF-8 byte offsets and cannot
     split CRLF. Validation and composition checks precede mutation. One undo

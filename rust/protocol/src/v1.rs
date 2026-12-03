@@ -9,8 +9,8 @@ pub use crate::toast::*;
 use crate::{HandlerId, NodeId, WindowId};
 use binprot::macros::BinProtWrite;
 
-// Exact epoch 7 adds bounded source revision waits and cancellation.
-pub const VERSION: i64 = 7;
+// Exact epoch 8 adds retained editor assistance.
+pub const VERSION: i64 = 8;
 pub const CAP_TREE: i64 = 1;
 pub const CAP_NATIVE_STYLES: i64 = 2;
 pub const CAP_FRAME_EVENTS: i64 = 4;

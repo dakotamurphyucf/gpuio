@@ -7,10 +7,12 @@ use gpui::{
     InteractiveElement, IntoElement, StatefulInteractiveElement, Subscription, Window,
 };
 use gpui_base::input::{
-    BridgeSubmission, EditorState, InputBaseState, InputModeKind, InputState, SourceHighlightError,
-    SourceHighlightLayer, SourceHighlightSpan, TextareaState,
+    BridgeSubmission, EditorState, InputBaseState, InputEvent, InputModeKind, InputState,
+    SourceHighlightError, SourceHighlightLayer, SourceHighlightSpan, TextareaState,
 };
-use gpuio_protocol::{NodeId, WindowId, v1::*};
+use gpuio_protocol::{
+    NodeId, WindowId, editor_assistance as assistance, editor_document as document, v1::*,
+};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 #[cfg(all(test, feature = "native-image-tests"))]
@@ -133,6 +135,65 @@ impl Route {
             })
             .then_some(owner)
     }
+    fn attachment(&self) -> document::Attachment {
+        document::Attachment {
+            window: self.window,
+            node: self.node,
+        }
+    }
+
+    fn assistance_context<M: InputModeKind>(
+        &self,
+        state: &InputBaseState<M>,
+        window: &Window,
+        cx: &App,
+    ) -> assistance::Context {
+        let (anchor, head) = state.bridge_selection();
+        assistance::Context {
+            revision: state.bridge_revision(),
+            selection: EditorSelection {
+                anchor: anchor as i64,
+                head: head as i64,
+            },
+            composition: state.bridge_composition().map(|range| EditorSelection {
+                anchor: range.start as i64,
+                head: range.end as i64,
+            }),
+            focused: window.is_window_active() && state.focus_handle(cx).is_focused(window),
+            available: self.gate.borrow().eligible(self.node),
+        }
+    }
+
+    fn publish_assistance<M: InputModeKind>(
+        &self,
+        state: &InputBaseState<M>,
+        window: &Window,
+        cx: &App,
+    ) {
+        let Some(handle) = &self.document else {
+            return;
+        };
+        let attachment = self.attachment();
+        let enabled = self
+            .session
+            .borrow_mut()
+            .editor_documents
+            .assistance(handle, attachment)
+            .is_ok_and(|state| state.enabled());
+        if !enabled {
+            return;
+        }
+        let context = self.assistance_context(state, window, cx);
+        let progress = self
+            .session
+            .borrow_mut()
+            .editor_documents
+            .assistance(handle, attachment)
+            .ok()
+            .and_then(|state| state.observe(context));
+        self.transport.editor_document_change(progress);
+    }
+
     fn record_revision(&self, revision: i64) {
         if let Some(document) = &self.document {
             let progress = self.session.borrow_mut().editor_documents.observe(
@@ -155,6 +216,7 @@ impl Route {
     ) {
         if self.document.is_some() {
             self.record_revision(state.bridge_revision());
+            self.publish_assistance(state, window, cx);
             return;
         }
         self.publish(snapshot(state, window, cx), EditorEventKind::Changed);
@@ -247,7 +309,25 @@ fn subscribe<T: 'static, M: InputModeKind>(
     cx: &mut Context<T>,
 ) -> Vec<Subscription> {
     let changed = route.clone();
-    vec![
+    let mut subscriptions = Vec::new();
+    if route.document.is_some() {
+        let activation = route.clone();
+        let activated = state.clone();
+        subscriptions.push(cx.observe_window_activation(window, move |_, window, cx| {
+            activation.publish_assistance(activated.read(cx), window, cx);
+        }));
+        let focus = route.clone();
+        subscriptions.push(cx.subscribe_in(
+            state,
+            window,
+            move |_, state, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Focus | InputEvent::Blur) {
+                    focus.publish_assistance(state.read(cx), window, cx);
+                }
+            },
+        ));
+    }
+    subscriptions.extend([
         cx.observe_in(state, window, move |_, state, window, cx| {
             changed.publish_changed(state.read(cx), window, cx);
             changed.publish_search(state.read(cx));
@@ -275,7 +355,8 @@ fn subscribe<T: 'static, M: InputModeKind>(
                 );
             },
         ),
-    ]
+    ]);
+    subscriptions
 }
 
 fn configure<M: InputModeKind>(
@@ -873,6 +954,74 @@ impl Instance {
         }
     }
 
+    pub(super) fn refresh_assistance(&self, window: &Window, cx: &App) {
+        if let State::SourceEditor(entity) = &self.state {
+            self.route.publish_assistance(entity.read(cx), window, cx);
+        }
+    }
+
+    pub(super) fn assistance_request(
+        &self,
+        request: assistance::Request,
+        correlation: i64,
+        window: &Window,
+        cx: &App,
+    ) -> Result<Option<document::Response>, document::Error> {
+        use assistance::Request;
+        use document::{Error, Response};
+        let State::SourceEditor(entity) = &self.state else {
+            return Err(Error::StaleView);
+        };
+        let handle = self.document.as_ref().ok_or(Error::StaleView)?;
+        let editor = entity.read(cx);
+        let context = self.route.assistance_context(editor, window, cx);
+        let mut session = self.route.session.borrow_mut();
+        let state = session
+            .editor_documents
+            .assistance(handle, self.route.attachment())?;
+        if matches!(
+            request,
+            Request::Await | Request::Cancel(..) | Request::Resolve(..)
+        ) {
+            self.route
+                .transport
+                .editor_document_change(state.observe(context.clone()));
+        }
+        let progress = match request {
+            Request::Configure(mode) => state.configure(mode, context)?,
+            Request::Trigger => state.emit(assistance::Trigger::Explicit, context)?,
+            Request::CancelWait => {
+                self.route
+                    .transport
+                    .editor_document_change(state.cancel_wait(correlation));
+                return Ok(None);
+            }
+            Request::Await => return state.await_trigger(correlation),
+            Request::Cancel(generation, id) => {
+                state.with_current(generation, id, |_| Ok(()))?;
+                None
+            }
+            Request::Resolve(generation, id, reply) => {
+                state.with_current(generation, id, |current| {
+                    if !current.available {
+                        return Err(Error::ViewHidden);
+                    }
+                    if current.composition.is_some() {
+                        return Err(Error::Composing);
+                    }
+                    if !reply.ranges.is_empty() {
+                        let text = editor.value();
+                        document_edit::validate_assistance_ranges(&text, &reply.ranges)?;
+                    }
+                    Ok(())
+                })?;
+                None
+            }
+        };
+        self.route.transport.editor_document_change(progress);
+        Ok(Some(Response::Assistance(assistance::Response::Ack)))
+    }
+
     pub(super) fn document_draft(&self, cx: &App) -> crate::editor_document_store::Draft {
         let State::SourceEditor(entity) = &self.state else {
             unreachable!("a retained document requires a source editor")
@@ -1044,7 +1193,7 @@ impl Instance {
             },
             composition: None,
         };
-        let progress = self
+        let (progress, assistance) = self
             .route
             .session
             .borrow_mut()
@@ -1059,6 +1208,7 @@ impl Instance {
             )
             .expect("the mounted editor owns its exact attachment");
         self.route.transport.editor_document_change(progress);
+        self.route.transport.editor_document_change(assistance);
     }
 
     pub(super) fn reload_document(

@@ -282,6 +282,11 @@ module Expert : sig
     -> after:int64
     -> Gpuio_protocol.Wire.Editor_document.Response.t
 
+  val await_editor_assistance
+    :  t
+    -> Gpuio_protocol.Wire.Editor_document.Handle.t
+    -> Gpuio_protocol.Wire.Editor_document.Response.t
+
   (** Application-scoped OS notifications: 16 pending requests plus a reserved
       close lane. [Close] permanently disables this application's service.
       Terminal shutdown resolves outstanding requests with [Closed]. *)

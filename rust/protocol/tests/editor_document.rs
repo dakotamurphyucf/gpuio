@@ -441,3 +441,82 @@ fn highlight_requests_are_bounded_and_validate_wire_fields() {
     encoded[layer] = 2;
     assert_eq!(decode(&encoded), Err(DecodeError::Malformed));
 }
+
+#[test]
+fn assistance_matches_ocaml_and_checks_bounds_before_dispatch() {
+    use assistance::{Mode, Range, Reply, Request as Command};
+    use gpuio_protocol::editor_assistance as assistance;
+    let handle = Handle {
+        id: "doc".into(),
+        incarnation: 2,
+    };
+    let message = |action| Message::EditorDocument(3, Request::Assistance(handle.clone(), action));
+    let reply = Reply {
+        text: "λ".into(),
+        ranges: vec![Range { start: 3, end: 5 }],
+    };
+    let valid = message(Command::Resolve(2, 9, reply.clone()));
+    assert_eq!(
+        bytes(&valid),
+        b"\x18\x03\x0b\x03doc\x02\x05\x02\x09\x02\xce\xbb\x01\x03\x05"
+    );
+    assert_eq!(decode(&bytes(&valid)), Ok(valid));
+    let event = Event::EditorDocumentResponse(
+        3,
+        Response::Assistance(assistance::Response::Observed(assistance::Observation {
+            request_id: 9,
+            view_generation: 2,
+            caller_generation: Some(6),
+            context: assistance::Context {
+                revision: 7,
+                selection: EditorSelection { anchor: 3, head: 1 },
+                composition: None,
+                focused: true,
+                available: true,
+            },
+            trigger: assistance::Trigger::SelectionChanged,
+        })),
+    );
+    assert_eq!(
+        bytes(&vec![event]),
+        b"\x01\x52\x03\x0b\x01\x09\x02\x01\x06\x07\x03\x01\x00\x01\x01\x02"
+    );
+    for invalid in [
+        message(Command::Configure(Mode::Enabled(Some(-1)))),
+        message(Command::Cancel(0, 9)),
+        message(Command::Resolve(2, 0, reply.clone())),
+        message(Command::Resolve(
+            2,
+            9,
+            Reply {
+                text: "\0".into(),
+                ranges: vec![],
+            },
+        )),
+        message(Command::Resolve(
+            2,
+            9,
+            Reply {
+                text: String::new(),
+                ranges: vec![Range { start: 3, end: 2 }],
+            },
+        )),
+    ] {
+        assert_eq!(decode(&bytes(&invalid)), Err(DecodeError::Malformed));
+    }
+    for too_large in [
+        Reply {
+            text: "x".repeat(assistance::MAX_REPLY_BYTES + 1),
+            ranges: vec![],
+        },
+        Reply {
+            text: String::new(),
+            ranges: vec![Range { start: 0, end: 1 }; assistance::MAX_REPLY_RANGES + 1],
+        },
+    ] {
+        assert_eq!(
+            decode(&bytes(&message(Command::Resolve(2, 9, too_large)))),
+            Err(DecodeError::LimitExceeded)
+        );
+    }
+}

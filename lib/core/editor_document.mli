@@ -219,6 +219,8 @@ module Error : sig
     | Invalid_selection
     | Not_editable
     | View_hidden
+    | Stale_request
+    | Assistance_disabled
   [@@deriving equal, sexp_of]
 end
 

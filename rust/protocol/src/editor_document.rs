@@ -147,6 +147,8 @@ pub enum Error {
     InvalidSelection,
     NotEditable,
     ViewHidden,
+    StaleRequest,
+    AssistanceDisabled,
 }
 
 #[derive(Clone, Eq, PartialEq, BinProtWrite)]
@@ -162,6 +164,7 @@ pub enum Request {
     AwaitChanges(Handle, i64),
     CancelChanges,
     SetHighlights(Target, HighlightLayer, Vec<HighlightSpan>),
+    Assistance(Handle, crate::editor_assistance::Request),
 }
 
 impl Request {
@@ -180,7 +183,8 @@ impl Request {
             Self::Read(handle)
             | Self::PrepareSave(handle)
             | Self::AcknowledgeSave(handle, ..)
-            | Self::AwaitChanges(handle, _) => Some(handle),
+            | Self::AwaitChanges(handle, _)
+            | Self::Assistance(handle, _) => Some(handle),
             Self::Reload(guard, ..) | Self::Close(guard, _) => Some(&guard.document),
             Self::Edit(target, ..)
             | Self::Navigate(target, ..)
@@ -202,6 +206,7 @@ pub enum Response {
     ResnapshotRequired,
     ChangesCancelled,
     HighlightsSet,
+    Assistance(crate::editor_assistance::Response),
 }
 
 impl fmt::Debug for Request {
@@ -218,6 +223,7 @@ impl fmt::Debug for Request {
             Self::AwaitChanges(..) => "AwaitChanges",
             Self::CancelChanges => "CancelChanges",
             Self::SetHighlights(..) => "SetHighlights",
+            Self::Assistance(..) => "Assistance",
         };
         formatter.write_str(name)
     }
@@ -240,6 +246,7 @@ impl fmt::Debug for Response {
             Self::ResnapshotRequired => formatter.write_str("ResnapshotRequired"),
             Self::ChangesCancelled => formatter.write_str("ChangesCancelled"),
             Self::HighlightsSet => formatter.write_str("HighlightsSet"),
+            Self::Assistance(..) => formatter.write_str("Assistance"),
         }
     }
 }

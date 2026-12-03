@@ -35,7 +35,7 @@ module Notification = Notification_wire
 module Grid_location = Grid_location_wire
 
 (* Epoch 7 adds bounded source revision waits and cancellation. *)
-let version = 7L
+let version = 8L
 let capabilities = 9223372036854775807L
 let max_message_bytes = 1_048_576
 
@@ -1621,6 +1621,8 @@ module Event = struct
     | Menu_result (request, _, _, _, _) -> Int64.(request > 0L)
     | Editor_document_response (request, Revision_advanced revision) ->
       Int64.(request > 0L && revision > 0L)
+    | Editor_document_response (request, Assistance response) ->
+      Int64.(request > 0L) && Editor_document.Assistance.Response.valid response
     | Editor_document_response (request, _) -> Int64.(request > 0L)
     | Editor_document_mount_rejected (_, revision, document, _) ->
       Int64.(revision > 0L) && Editor_document.Handle.valid document

@@ -116,6 +116,60 @@ impl Decoder<'_> {
         Ok(spans)
     }
 
+    fn editor_assistance_request(
+        &mut self,
+    ) -> Result<crate::editor_assistance::Request, DecodeError> {
+        use crate::editor_assistance::{
+            MAX_REPLY_BYTES, MAX_REPLY_RANGES, Mode, Range, Reply, Request,
+        };
+        Ok(match self.tag()? {
+            0 => {
+                let mode = match self.tag()? {
+                    0 => Mode::Disabled,
+                    1 => Mode::Enabled(self.option(|decoder| {
+                        let generation = decoder.int()?;
+                        if generation < 0 {
+                            return Err(DecodeError::Malformed);
+                        }
+                        Ok(generation)
+                    })?),
+                    _ => return Err(DecodeError::Malformed),
+                };
+                Request::Configure(mode)
+            }
+            1 => Request::Trigger,
+            2 => Request::Await,
+            3 => Request::CancelWait,
+            tag @ (4 | 5) => {
+                let view_generation = self.int()?;
+                let request_id = self.int()?;
+                if view_generation <= 0 || request_id <= 0 {
+                    return Err(DecodeError::Malformed);
+                }
+                if tag == 4 {
+                    Request::Cancel(view_generation, request_id)
+                } else {
+                    let text = self.bounded_text(MAX_REPLY_BYTES)?;
+                    if text.contains('\0') {
+                        return Err(DecodeError::Malformed);
+                    }
+                    let count = self.count(MAX_REPLY_RANGES)?;
+                    let mut ranges = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        let start = self.int()?;
+                        let end = self.int()?;
+                        if start < 0 || start > end || end > MAX_TEXT_BYTES as i64 {
+                            return Err(DecodeError::Malformed);
+                        }
+                        ranges.push(Range { start, end });
+                    }
+                    Request::Resolve(view_generation, request_id, Reply { text, ranges })
+                }
+            }
+            _ => return Err(DecodeError::Malformed),
+        })
+    }
+
     pub(super) fn editor_document_request(&mut self) -> Result<Request, DecodeError> {
         Ok(match self.tag()? {
             0 => {
@@ -200,6 +254,10 @@ impl Decoder<'_> {
                 };
                 Request::SetHighlights(target, layer, self.editor_document_highlight_spans()?)
             }
+            11 => Request::Assistance(
+                self.editor_document_handle()?,
+                self.editor_assistance_request()?,
+            ),
             _ => return Err(DecodeError::Malformed),
         })
     }
