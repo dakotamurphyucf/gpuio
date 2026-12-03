@@ -278,5 +278,7 @@ let () =
   then Retained_document_test.run ()
   else if Array.exists (Sys.get_argv ()) ~f:(String.equal "--retained-diagnostics")
   then Editor_diagnostics_test.run ()
+  else if Array.exists (Sys.get_argv ()) ~f:(String.equal "--retained-completion")
+  then Editor_completion_test.run ()
   else run_inputs ()
 ;;

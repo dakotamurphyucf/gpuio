@@ -51,6 +51,8 @@ mod diagnostics;
 
 #[path = "editor_anchor_host.rs"]
 mod anchor;
+#[path = "editor_completion_editor.rs"]
+mod completion;
 
 #[cfg(all(test, feature = "native-image-tests"))]
 #[path = "editor_layout_test.rs"]
@@ -1044,6 +1046,9 @@ impl Instance {
                     Ok(())
                 })?;
                 None
+            }
+            Request::PresentCompletion(..) | Request::DismissCompletion(..) => {
+                unreachable!("completion commands are dispatched by the window owner")
             }
             Request::PublishDiagnostics(generation, id, entries) => {
                 let entries = diagnostics::admit(state, editor, generation, id, &entries)?;

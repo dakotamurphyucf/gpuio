@@ -188,6 +188,30 @@ module Diagnostics : sig
     -> (Detail.t list, Error.t) Result.t Bonsai.Effect.t
 end
 
+module Completion : sig
+  module Value = Gpuio.Editor_completion
+
+  module Offer : sig
+    type t
+
+    (** Dismisses this offer only. An already retired offer returns
+        [Stale_request] while the document still has its placement. *)
+    val dismiss : t -> (unit, Error.t) Result.t Bonsai.Effect.t
+  end
+
+  (** Consumes the exact request and presents an editor-owned bounded list at
+      its painted caret. Requires a focused, visible, editable source editor
+      with no marked text. An unavailable caret returns [View_hidden]. The
+      editor keeps focus. Up, Down, Return and Escape are handled only while
+      this offer is current. A context change retires it. Acceptance reapplies
+      the edit guard and validates the edit and resulting selection atomically. *)
+  val present
+    :  document
+    -> if_current:Assistance.Request.t
+    -> Value.Batch.t
+    -> (Offer.t, Error.t) Result.t Bonsai.Effect.t
+end
+
 (** Applies all edits against [if_current]'s exact source revision and attached
     view. The directed selection uses post-edit UTF-8 byte offsets and cannot
     split CRLF. Validation and composition checks precede mutation. One undo

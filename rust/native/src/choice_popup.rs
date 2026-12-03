@@ -3,8 +3,8 @@
 use super::choice;
 use gpui::canvas;
 use gpui::{
-    App, Bounds, Div, EntityId, Pixels, Stateful, UniformListScrollHandle, Window, div, prelude::*,
-    px, rgba,
+    App, Bounds, Div, EntityId, FocusHandle, Pixels, Stateful, UniformListScrollHandle, Window,
+    div, prelude::*, px, rgba,
 };
 use gpuio_protocol::v1::*;
 use std::{
@@ -82,6 +82,8 @@ pub(super) struct Render<'a> {
     pub state: Rc<RefCell<State>>,
     pub choose: Choose,
     pub owner: EntityId,
+    pub active_descendant_owner: Option<FocusHandle>,
+    pub fill_rows: bool,
     pub pointer: bool,
     pub menu: bool,
     pub decoration: Option<Decoration>,
@@ -95,6 +97,8 @@ pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
         state,
         choose,
         owner,
+        active_descendant_owner,
+        fill_rows,
         pointer,
         menu,
         decoration,
@@ -140,6 +144,9 @@ pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
                         gpui::Role::ListBoxOption
                     })
                     .aria_label(item.label.clone());
+                if fill_rows {
+                    row = row.w_full();
+                }
                 row = if menu {
                     row.aria_toggled(if selected {
                         gpui::accesskit::Toggled::True
@@ -173,7 +180,11 @@ pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
                     );
                 }
                 if active.as_ref() == Some(&item.id) && !item.disabled {
-                    row = row.bg(active_color).aria_active_descendant();
+                    row = row.bg(active_color);
+                    row = match &active_descendant_owner {
+                        Some(owner) => row.aria_active_descendant_for(owner),
+                        None => row.aria_active_descendant(),
+                    };
                     gpui::Refineable::refine(
                         row.style(),
                         &crate::appearance::refinement(&option_appearance.option_style, 1),

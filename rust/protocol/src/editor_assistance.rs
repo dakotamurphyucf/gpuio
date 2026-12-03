@@ -59,6 +59,8 @@ pub enum Request {
     Cancel(i64, i64),
     Resolve(i64, i64, Reply),
     PublishDiagnostics(i64, i64, Vec<crate::editor_diagnostic::Entry>),
+    PresentCompletion(i64, i64, Vec<crate::editor_completion::Candidate>),
+    DismissCompletion(i64, i64),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, BinProtWrite)]

@@ -233,6 +233,7 @@ module Expert : sig
   val handle_to_wire : Handle.t -> Wire.Handle.t
   val guard_to_wire : Guard.t -> Wire.Guard.t
   val target_of_snapshot : Snapshot.t -> Wire.Target.t option
+  val edit_to_wire : Edit.t -> Wire.Edit.t
   val edits_to_wire : Edit_batch.t -> Wire.Edit.t list
   val selection_to_wire : Text_input.Selection.t -> Gpuio_protocol.Editor_wire.Selection.t
   val navigation_to_wire : Navigation.t -> Wire.Navigation.t

@@ -583,3 +583,6 @@ fn native_retained_diagnostics_publish_atomic_paint_and_retire_exact_detail() {
     );
     f.cx.update(|window, _| assert!(window.painted_underlines().is_empty()));
 }
+
+#[path = "editor_completion_test.rs"]
+mod completion;

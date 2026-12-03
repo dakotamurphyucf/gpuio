@@ -351,3 +351,51 @@ let%expect_test "bounded diagnostic batch and exact detail match the native brid
       "\x18\x03\x0c\x03doc\x02\x00\x01\x02\x07\x02\x09\x00\x03\x03");
   [%expect {| |}]
 ;;
+
+let%expect_test "bounded completion and its exact dismissal match the native bridge" =
+  let module Value = Gpuio.Editor_completion in
+  let module Bridge = Gpuio_protocol.Wire in
+  let candidate ?(label = "λ") replacement =
+    let edit =
+      Gpuio.Editor_document.Edit.create
+        ~byte_start:3
+        ~byte_end:4
+        ~replacement:(Gpuio.Editor_document.Contents.of_string replacement |> ok)
+      |> ok
+    in
+    let selection = Gpuio.Text_input.Selection.create ~anchor:5 ~head:3 |> ok in
+    Value.Candidate.create ~label ~edit ~selection
+  in
+  let one = candidate "é" |> ok in
+  let all = List.init Value.Batch.max_candidates ~f:(fun _ -> one) in
+  assert (Result.is_ok (Value.Batch.create all));
+  assert (Result.is_error (Value.Batch.create []));
+  assert (Result.is_error (Value.Batch.create (one :: all)));
+  let dense = candidate (String.make Value.Candidate.max_replacement_bytes 'x') |> ok in
+  assert (Result.is_ok (Value.Batch.create [ dense; dense; dense ]));
+  assert (Result.is_error (Value.Batch.create [ dense; dense; dense; dense ]));
+  assert (
+    Result.is_error
+      (candidate (String.make (Value.Candidate.max_replacement_bytes + 1) 'x')));
+  List.iter
+    [ ""
+    ; "a\nb"
+    ; "a\000b"
+    ; "\255"
+    ; String.make (Value.Candidate.max_label_bytes + 1) 'x'
+    ]
+    ~f:(fun label -> assert (Result.is_error (candidate ~label "abc")));
+  let candidates = Value.Batch.create [ one ] |> ok |> Value.Expert.to_wire in
+  let send request =
+    Bridge.Message.encode (Editor_document (3L, Assistance (document, request))) |> ok
+  in
+  assert (
+    String.equal
+      (send (Present_completion (2L, 9L, candidates)))
+      "\x18\x03\x0b\x03doc\x02\x07\x02\x09\x01\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03");
+  assert (
+    String.equal
+      (send (Dismiss_completion (2L, 9L)))
+      "\x18\x03\x0b\x03doc\x02\x08\x02\x09");
+  [%expect {| |}]
+;;

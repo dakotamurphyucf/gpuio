@@ -319,6 +319,20 @@ impl Store {
         Ok(&mut document.assistance)
     }
 
+    pub fn assistance_is_current(
+        &self,
+        handle: &Handle,
+        attachment: Attachment,
+        generation: i64,
+        request: i64,
+        context: &gpuio_protocol::editor_assistance::Context,
+    ) -> bool {
+        self.get(handle).is_ok_and(|document| {
+            matches!(document.placement, Placement::Attached(actual) if actual == attachment)
+                && document.assistance.is_current(generation, request, context)
+        })
+    }
+
     pub fn attachment_generation(
         &self,
         handle: &Handle,

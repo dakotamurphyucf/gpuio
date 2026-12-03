@@ -170,6 +170,14 @@ impl State {
         Some((id, Response::Assistance(wire::Response::WaitCancelled)))
     }
 
+    pub fn is_current(&self, generation: i64, request: i64, context: &Context) -> bool {
+        self.latest.as_ref().is_some_and(|latest| {
+            latest.value.view_generation == generation
+                && latest.value.request_id == request
+                && &latest.value.context == context
+        })
+    }
+
     pub fn with_current(
         &mut self,
         view_generation: i64,

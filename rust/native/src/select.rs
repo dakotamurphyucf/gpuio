@@ -239,6 +239,8 @@ pub(super) fn element<T: 'static>(
                     state: popup_state.clone(),
                     choose: Rc::new(move |id, _, _| route.select(id)),
                     owner,
+                    active_descendant_owner: None,
+                    fill_rows: false,
                     pointer,
                     menu,
                     decoration,

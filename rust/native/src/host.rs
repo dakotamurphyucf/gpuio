@@ -108,6 +108,8 @@ pub(crate) mod document_view;
 mod drag_drop;
 #[path = "editor.rs"]
 mod editor;
+#[path = "editor_completion_host.rs"]
+mod editor_completion;
 #[cfg(all(test, feature = "native-image-tests"))]
 #[path = "editor_privacy_test.rs"]
 mod editor_privacy_test;
@@ -336,6 +338,7 @@ struct View {
     spinner_close: Option<gpui::Subscription>,
     text_shimmer_budget: crate::text_shimmer_budget::Shared,
     editors: BTreeMap<NodeId, editor::Instance>,
+    completion: Option<editor_completion::Active>,
     input_content: input_content_view::State,
     root_focus: Option<gpui::FocusHandle>,
     focus: focus::Shared,
@@ -567,6 +570,7 @@ impl View {
             spinner_close: None,
             text_shimmer_budget: Default::default(),
             editors: BTreeMap::new(),
+            completion: None,
             input_content: input_content_view::State::default(),
             root_focus: None,
             radios: BTreeMap::new(),
@@ -732,6 +736,7 @@ impl View {
         for editor in self.editors.values() {
             editor.refresh_document_observations(window, cx);
         }
+        self.refresh_completion(window, cx);
     }
 
     fn has_document_anchor_waiters(&self) -> bool {
@@ -1902,6 +1907,9 @@ impl Render for View {
         }
         self.sync_input_content(window, cx);
         self.sync_scrollbars(window, cx);
+        if let Some(popup) = self.render_completion(window, cx) {
+            root = root.child(popup);
+        }
         let id = self.id;
         let session = self.session.clone();
         let transport = self.transport.clone();
@@ -1916,7 +1924,8 @@ impl Render for View {
                     // the complete effect cycle has painted; never request a frame.
                     if program_finish
                         .update(cx, |view, _| {
-                            view.has_document_anchor_waiters()
+                            view.completion.is_some()
+                                || view.has_document_anchor_waiters()
                                 || !view.animation_programs.is_empty()
                                 || !view.container_queries.is_empty()
                                 || !view.avatar_fallbacks.is_empty()
@@ -1957,6 +1966,7 @@ impl Render for View {
                                 view.finish_scrollbar_paint(window, cx);
                                 view.finish_layered_toast_paint(window, cx);
                                 view.finish_document_anchor_paint(window, cx);
+                                view.refresh_completion(window, cx);
                                 for owner in view.progresses.values() {
                                     owner.finish_frame();
                                 }
@@ -2437,12 +2447,11 @@ pub fn run(transport: Arc<Transport>) {
                                         let window = windows.get(&attachment.window).ok_or(Error::Closed)?;
                                         window
                                             .update(cx, |view, window, cx| {
-                                                let editor = view.editors.get(&attachment.node).ok_or(Error::StaleView)?;
                                                 match request {
-                                                    Request::Assistance(_, request) => editor.assistance_request(
-                                                        request, correlation, window, cx,
+                                                    Request::Assistance(document, request) => view.editor_assistance_request(
+                                                        document, attachment.node, request, correlation, window, cx,
                                                     ),
-                                                    Request::Anchor(_, request) => editor.anchor_request(
+                                                    Request::Anchor(_, request) => view.editors.get(&attachment.node).ok_or(Error::StaleView)?.anchor_request(
                                                         request, correlation, window, cx,
                                                     ),
                                                     _ => unreachable!("this branch dispatches mounted editor observations"),

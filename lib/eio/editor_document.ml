@@ -328,6 +328,31 @@ module Diagnostics = struct
   ;;
 end
 
+module Completion = struct
+  module Value = Gpuio.Editor_completion
+
+  module Offer = struct
+    type t =
+      { owner : document
+      ; generation : int64
+      ; id : int64
+      }
+
+    let dismiss t = Assistance.command t.owner (Dismiss_completion (t.generation, t.id))
+  end
+
+  let present document ~if_current batch =
+    Assistance.with_request document if_current ~f:(fun generation id ->
+      let open Effect.Let_syntax in
+      let%map result =
+        Assistance.command
+          document
+          (Present_completion (generation, id, Value.Expert.to_wire batch))
+      in
+      Result.map result ~f:(fun () -> { Offer.owner = document; generation; id }))
+  ;;
+end
+
 let request_placement t ~(if_current : Snapshot.t) ~message ~decode =
   if not (same_document t if_current.owner)
   then Effect.return (Error Error.Stale_document)

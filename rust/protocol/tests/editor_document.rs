@@ -697,3 +697,80 @@ fn bounded_diagnostic_batch_and_exact_detail_match_ocaml() {
         );
     }
 }
+
+#[test]
+fn bounded_completion_and_its_exact_dismissal_match_ocaml() {
+    use gpuio_protocol::{
+        editor_assistance::Request as Assistance,
+        editor_completion::{Candidate, MAX_CANDIDATES, MAX_LABEL_BYTES, MAX_REPLACEMENT_BYTES},
+    };
+    let handle = Handle {
+        id: "doc".into(),
+        incarnation: 2,
+    };
+    let send = |request| Message::EditorDocument(3, Request::Assistance(handle.clone(), request));
+    let publish = |candidates| send(Assistance::PresentCompletion(2, 9, candidates));
+    let candidate = Candidate {
+        label: "λ".into(),
+        edit: Edit {
+            start: 3,
+            end: 4,
+            replacement: "é".into(),
+        },
+        selection: EditorSelection { anchor: 5, head: 3 },
+    };
+    let present = publish(vec![candidate.clone()]);
+    assert_eq!(
+        bytes(&present),
+        b"\x18\x03\x0b\x03doc\x02\x07\x02\x09\x01\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03"
+    );
+    assert_eq!(decode(&bytes(&present)), Ok(present));
+    let dismiss = send(Assistance::DismissCompletion(2, 9));
+    assert_eq!(bytes(&dismiss), b"\x18\x03\x0b\x03doc\x02\x08\x02\x09");
+    assert_eq!(decode(&bytes(&dismiss)), Ok(dismiss));
+    let dense = Candidate {
+        edit: Edit {
+            replacement: "x".repeat(MAX_REPLACEMENT_BYTES),
+            ..candidate.edit.clone()
+        },
+        ..candidate.clone()
+    };
+    for oversized in [
+        publish(vec![candidate.clone(); MAX_CANDIDATES + 1]),
+        publish(vec![dense; 4]),
+        publish(vec![Candidate {
+            label: "x".repeat(MAX_LABEL_BYTES + 1),
+            ..candidate.clone()
+        }]),
+        publish(vec![Candidate {
+            edit: Edit {
+                replacement: "x".repeat(MAX_REPLACEMENT_BYTES + 1),
+                ..candidate.edit.clone()
+            },
+            ..candidate.clone()
+        }]),
+    ] {
+        assert_eq!(decode(&bytes(&oversized)), Err(DecodeError::LimitExceeded));
+    }
+    for invalid in [
+        publish(vec![]),
+        publish(vec![Candidate {
+            label: "x\ny".into(),
+            ..candidate.clone()
+        }]),
+        publish(vec![Candidate {
+            label: String::new(),
+            ..candidate.clone()
+        }]),
+        publish(vec![Candidate {
+            edit: Edit {
+                replacement: "a\0b".into(),
+                ..candidate.edit.clone()
+            },
+            ..candidate.clone()
+        }]),
+        send(Assistance::DismissCompletion(0, 9)),
+    ] {
+        assert_eq!(decode(&bytes(&invalid)), Err(DecodeError::Malformed));
+    }
+}

@@ -234,6 +234,43 @@ impl Decoder<'_> {
         Ok(entries)
     }
 
+    fn editor_completions(
+        &mut self,
+    ) -> Result<Vec<crate::editor_completion::Candidate>, DecodeError> {
+        use crate::editor_completion::{
+            Candidate, MAX_CANDIDATES, MAX_LABEL_BYTES, MAX_PAYLOAD_BYTES, MAX_REPLACEMENT_BYTES,
+        };
+        let count = self.count(MAX_CANDIDATES)?;
+        if count == 0 {
+            return Err(DecodeError::Malformed);
+        }
+        let mut candidates = Vec::with_capacity(count);
+        let mut remaining = MAX_PAYLOAD_BYTES;
+        for _ in 0..count {
+            let label = self.bounded_text(remaining.min(MAX_LABEL_BYTES))?;
+            if label.is_empty() || label.bytes().any(|byte| byte < 32) {
+                return Err(DecodeError::Malformed);
+            }
+            remaining -= label.len();
+            let range = self.editor_source_range()?;
+            let replacement = self.bounded_text(remaining.min(MAX_REPLACEMENT_BYTES))?;
+            if replacement.contains('\0') {
+                return Err(DecodeError::Malformed);
+            }
+            remaining -= replacement.len();
+            candidates.push(Candidate {
+                label,
+                edit: Edit {
+                    start: range.start,
+                    end: range.end,
+                    replacement,
+                },
+                selection: self.editor_selection()?,
+            });
+        }
+        Ok(candidates)
+    }
+
     fn editor_assistance_request(
         &mut self,
     ) -> Result<crate::editor_assistance::Request, DecodeError> {
@@ -256,31 +293,38 @@ impl Decoder<'_> {
             1 => Request::Trigger,
             2 => Request::Await,
             3 => Request::CancelWait,
-            tag @ (4 | 5 | 6) => {
+            tag @ (4..=8) => {
                 let view_generation = self.int()?;
                 let request_id = self.int()?;
                 if view_generation <= 0 || request_id <= 0 {
                     return Err(DecodeError::Malformed);
                 }
-                if tag == 4 {
-                    Request::Cancel(view_generation, request_id)
-                } else if tag == 6 {
-                    Request::PublishDiagnostics(
+                match tag {
+                    4 => Request::Cancel(view_generation, request_id),
+                    5 => {
+                        let text = self.bounded_text(MAX_REPLY_BYTES)?;
+                        if text.contains('\0') {
+                            return Err(DecodeError::Malformed);
+                        }
+                        let count = self.count(MAX_REPLY_RANGES)?;
+                        let mut ranges = Vec::with_capacity(count);
+                        for _ in 0..count {
+                            ranges.push(self.editor_source_range()?);
+                        }
+                        Request::Resolve(view_generation, request_id, Reply { text, ranges })
+                    }
+                    6 => Request::PublishDiagnostics(
                         view_generation,
                         request_id,
                         self.editor_diagnostics()?,
-                    )
-                } else {
-                    let text = self.bounded_text(MAX_REPLY_BYTES)?;
-                    if text.contains('\0') {
-                        return Err(DecodeError::Malformed);
-                    }
-                    let count = self.count(MAX_REPLY_RANGES)?;
-                    let mut ranges = Vec::with_capacity(count);
-                    for _ in 0..count {
-                        ranges.push(self.editor_source_range()?);
-                    }
-                    Request::Resolve(view_generation, request_id, Reply { text, ranges })
+                    ),
+                    7 => Request::PresentCompletion(
+                        view_generation,
+                        request_id,
+                        self.editor_completions()?,
+                    ),
+                    8 => Request::DismissCompletion(view_generation, request_id),
+                    _ => unreachable!(),
                 }
             }
             _ => return Err(DecodeError::Malformed),

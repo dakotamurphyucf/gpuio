@@ -223,6 +223,8 @@ pub(super) fn element<T: 'static>(
                 state: popup_state.clone(),
                 choose,
                 owner,
+                active_descendant_owner: None,
+                fill_rows: false,
                 pointer,
                 menu: false,
                 decoration: None,

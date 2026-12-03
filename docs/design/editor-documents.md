@@ -296,3 +296,35 @@ The native text input example's `--retained-diagnostics` window shows all three
 decoration forms. Command–Shift–D (Control–Shift–D on Linux) shows the point
 detail while the editor keeps focus. Escape dismisses it. Editing the source
 retires the previous diagnostic detail.
+
+## Guarded completion
+
+A completion candidate carries a nonempty single-line label, one
+`Editor_document.Edit.t` in the observed source's UTF-8 byte coordinates, and a
+directed selection in the resulting source. Build the candidate and its batch
+with `Gpuio.Editor_completion`. A batch preserves order and accepts up to 32
+candidates, 256 bytes per label, 16 KiB per replacement, and 64 KiB of combined
+label and replacement bytes.
+
+`Gpuio_eio.Editor_document.Completion.present` uses the exact current assistance
+request and a caret from a completed native paint. The retained view must be
+focused, visible and editable, with no marked input. Native checks candidate
+ranges against the original source without copying the document. Showing a
+list leaves editor focus, selection, text and undo intact.
+
+Up and Down move the list highlight, Return accepts its current row, and
+Escape dismisses. A pointer can accept a row while focus stays in the editor.
+`Completion.Offer.dismiss` dismisses only its exact offer. Native retires the
+list when its attachment, revision, selection, eligibility or request changes,
+or when its anchor is no longer available. Normal editor keys and input-method
+handling resume as soon as the offer retires.
+
+Acceptance rechecks the native context and applies one edit through the
+retained document's guarded edit path. The requested selection is validated
+against the edited bytes. Invalid edits preserve text, selection and undo.
+One undo restores the pre-completion text and selection after a successful
+source change. Candidate generation and file access belong to the caller.
+
+Run the text input example with `--retained-completion`. Place the caret after
+the first line's `c` and press Command–Shift–J (Control–Shift–J on Linux) to try
+the delayed candidates.

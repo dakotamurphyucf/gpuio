@@ -355,6 +355,46 @@ module Assistance = struct
     ;;
   end
 
+  module Completion = struct
+    type t =
+      { label : string
+      ; edit : Edit.t
+      ; selection : Editor_wire.Selection.t
+      }
+    [@@deriving bin_io, equal]
+
+    let max_candidates = 32
+    let max_label_bytes = 256
+    let max_replacement_bytes = 16_384
+    let max_payload_bytes = 65_536
+
+    let valid t =
+      let length = String.length t.label in
+      length > 0
+      && length <= max_label_bytes
+      && Stdlib.String.is_valid_utf_8 t.label
+      && (not (String.exists t.label ~f:(fun c -> Char.to_int c < 32)))
+      && String.length t.edit.replacement <= max_replacement_bytes
+      && Edit.valid_batch [ t.edit ]
+      && valid_selection t.selection
+    ;;
+
+    let valid_batch candidates =
+      let rec loop count remaining = function
+        | [] -> count > 0
+        | candidate :: rest ->
+          let bytes =
+            String.length candidate.label + String.length candidate.edit.replacement
+          in
+          count < max_candidates
+          && bytes <= remaining
+          && valid candidate
+          && loop (count + 1) (remaining - bytes) rest
+      in
+      loop 0 max_payload_bytes candidates
+    ;;
+  end
+
   module Mode = struct
     type t =
       | Disabled
@@ -371,16 +411,22 @@ module Assistance = struct
       | Cancel of int64 * int64
       | Resolve of int64 * int64 * Reply.t
       | Publish_diagnostics of int64 * int64 * Diagnostic.t list
+      | Present_completion of int64 * int64 * Completion.t list
+      | Dismiss_completion of int64 * int64
     [@@deriving bin_io, equal]
 
     let valid = function
       | Configure (Enabled generation) -> Observation.valid_caller generation
-      | Cancel (view_generation, request_id) ->
+      | Cancel (view_generation, request_id)
+      | Dismiss_completion (view_generation, request_id) ->
         Int64.(view_generation > 0L && request_id > 0L)
       | Resolve (view_generation, request_id, reply) ->
         Int64.(view_generation > 0L && request_id > 0L) && Reply.valid reply
       | Publish_diagnostics (view_generation, request_id, entries) ->
         Int64.(view_generation > 0L && request_id > 0L) && Diagnostic.valid_batch entries
+      | Present_completion (view_generation, request_id, candidates) ->
+        Int64.(view_generation > 0L && request_id > 0L)
+        && Completion.valid_batch candidates
       | Configure Disabled | Trigger | Await | Cancel_wait -> true
     ;;
   end
