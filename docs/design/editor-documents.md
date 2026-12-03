@@ -207,6 +207,11 @@ accessibility cells and the AppKit range frame.
 
 ## Asynchronous assistance
 
+The [combined public example](../../examples/text_input/editor_assistance_test.md)
+uses one scoped producer for diagnostics, completion, hover, signature help and
+navigation across two retained documents. It includes a self-closing smoke and
+a physical keyboard and input-method driver for macOS.
+
 Enable `Gpuio_eio.Editor_document.Assistance` on an attached retained source
 editor. An Eio fiber in the consumer scope reads semantic observations through
 `await`. Configure emits an initial observation and `trigger` requests an

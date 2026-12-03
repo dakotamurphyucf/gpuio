@@ -296,13 +296,15 @@ jobs:
       - name: Independent default-backend starter consumer
         id: starter-consumer
         run: python3 scripts/test_extension_consumer.py --cleanup --example getting_started 2>&1 | tee .cache/ci/starter-consumer.log
-      - name: Independent multi-file editor consumer
+      - name: Independent retained editor consumers
         id: multi-file-editor-consumer
         timeout-minutes: 5
         run: |
           extra=()
           if [ "$RUNNER_OS" = macOS ]; then extra+=(--run); fi
-          python3 scripts/test_extension_consumer.py --cleanup --example multi_file_editor "${extra[@]}" 2>&1 | tee .cache/ci/multi-file-editor-consumer.log
+          python3 scripts/test_extension_consumer.py --cleanup \
+            --example multi_file_editor --example text_input "${extra[@]}" \
+            2>&1 | tee .cache/ci/multi-file-editor-consumer.log
       - name: Independent native extension consumer
         id: extension-consumer
         run: python3 scripts/test_extension_consumer.py --cleanup 2>&1 | tee .cache/ci/extension-consumer.log

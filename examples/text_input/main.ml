@@ -284,5 +284,9 @@ let () =
   then Editor_information_test.run ()
   else if Array.exists (Sys.get_argv ()) ~f:(String.equal "--retained-navigation")
   then Editor_navigation_test.run ()
+  else if Array.exists (Sys.get_argv ()) ~f:(String.equal "--retained-assistance-smoke")
+  then Editor_assistance_test.run ~quick:true ()
+  else if Array.exists (Sys.get_argv ()) ~f:(String.equal "--retained-assistance")
+  then Editor_assistance_test.run ~quick:false ()
   else run_inputs ()
 ;;

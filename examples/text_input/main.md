@@ -8,7 +8,8 @@ command regression test, not additional interactive buttons. The
 [README](README.md) gives build/run and native-test commands. No external assets
 or network service are needed. Use the isolated toolchain in the
 [development guide](../../docs/development.md); native launch requires a working
-desktop. The [platform policy](../../docs/platform-release-policy.md) states the
+desktop. For the combined two-document assistance mode, see the
+[retained assistance walkthrough](editor_assistance_test.md). The [platform policy](../../docs/platform-release-policy.md) states the
 macOS-first release scope and the separate Linux desktop qualification boundary.
 
 Read the aliases and the first part of `component`, skip temporarily from

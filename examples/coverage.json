@@ -2728,6 +2728,17 @@
     },
     {
       "sources": [
+        "examples/text_input/assistance_answers.ml",
+        "examples/text_input/editor_assistance_test.ml"
+      ],
+      "role": "test-support",
+      "walkthroughs": [
+        "examples/text_input/editor_assistance_test.md"
+      ],
+      "review": "reviewed"
+    },
+    {
+      "sources": [
         "examples/text_input/editor_completion_test.ml"
       ],
       "role": "test-support",
