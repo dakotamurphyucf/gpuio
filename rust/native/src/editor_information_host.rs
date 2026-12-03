@@ -291,34 +291,8 @@ fn panel(
         .role(Role::Tooltip)
         .overflow_hidden()
         .text_color(rgba(0xf1f3f8ff))
-        .gap(px(5.))
-        .when_some(painted_panel, |base, painted| {
-            base.child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        let viewport = crate::window_frame::content_bounds(window);
-                        let visible = bounds
-                            .intersect(&viewport)
-                            .intersect(&window.content_mask().bounds)
-                            .intersect(&window.fully_visible_bounds());
-                        painted.set(
-                            (visible.size.width > px(0.) && visible.size.height > px(0.))
-                                .then_some(PaintedPanel {
-                                    bounds: visible,
-                                    anchor,
-                                    viewport,
-                                }),
-                        );
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            )
-        });
-    match content {
+        .gap(px(5.));
+    let card = match content {
         Content::Hover(text) => base.aria_label("Hover information").child(
             div()
                 .id("hover-text")
@@ -371,8 +345,43 @@ fn panel(
             }
             card
         }
-    }
-    .into_any_element()
+    };
+    let Some(painted) = painted_panel else {
+        return card.into_any_element();
+    };
+
+    // An absolute child of the bordered card measures only its interior.
+    // Sample the outer painted surface so the border does not widen the gap.
+    div()
+        .flex()
+        .flex_col()
+        .child(card)
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let viewport = crate::window_frame::content_bounds(window);
+                    let visible = bounds
+                        .intersect(&viewport)
+                        .intersect(&window.content_mask().bounds)
+                        .intersect(&window.fully_visible_bounds());
+                    painted.set(
+                        (visible.size.width > px(0.) && visible.size.height > px(0.)).then_some(
+                            PaintedPanel {
+                                bounds: visible,
+                                anchor,
+                                viewport,
+                            },
+                        ),
+                    );
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]
