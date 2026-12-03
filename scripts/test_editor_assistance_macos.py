@@ -123,8 +123,30 @@ def exercise(mac, child, log_path, output):
                       bounds["y"] + bounds["height"] / 2)
             mouse.check_owner(target)
             mouse.send(5, target)
+            return target
         finally:
             mac.release(node)
+
+    def hover_panel():
+        node = mac.wait_find(TITLE, "Hover information")
+        try:
+            return element_rect(mac, node)
+        finally:
+            mac.release(node)
+
+    def enter_hover_panel(source_point, panel):
+        x, y, width, height = panel
+        source_x, source_y = source_point
+        assert x < source_x < x + width, "panel and source must share a vertical approach"
+        edge = y + height if source_y >= y + height else y
+        for step in range(1, 13):
+            line_y = source_y + (edge - source_y) * step / 12
+            mouse.send(5, (source_x, line_y))
+            assert found("Hover information"), "hover retired while crossing the source-to-panel gap"
+        inside = (source_x, y + height / 2)
+        mouse.check_owner(inside)
+        mouse.send(5, inside)
+        wait(lambda: found("Hover information") and found(HOVER), "pointer inside the painted hover")
 
     def command(key, operation):
         entry = f"GPUIO_ASSISTANCE_REQUEST {operation}"
@@ -211,11 +233,39 @@ def exercise(mac, child, log_path, output):
 
     select(at_offset)
     wait(lambda: select() == [at_offset, 0], "offset caret")
-    point_at(at_offset)
+    source_point = point_at(at_offset)
     command(4, "hover")
     wait(lambda: found("Hover information") and found(HOVER), "accessible hover")
     assert value() == SOURCE and focused() and select() == [at_offset, 0]
     screenshot(mac, output / "hover.png", title=TITLE)
+    panel = hover_panel()
+    enter_hover_panel(source_point, panel)
+    screenshot(mac, output / "hover-panel.png", title=TITLE)
+    results = occurrences("GPUIO_ASSISTANCE_PRESENTED hover")
+    resize(390., 425.)
+    wait(lambda: found("Hover information") and hover_panel() != panel,
+         "stationary pointer inside the newly painted compact panel")
+    assert occurrences("GPUIO_ASSISTANCE_PRESENTED hover") == results
+    assert value() == SOURCE and focused() and select() == [at_offset, 0]
+    screenshot(mac, output / "hover-panel-reflow.png", title=TITLE)
+
+    unrelated = utf16(SOURCE[:SOURCE.index("result") + 1])
+    point_at(unrelated)
+    wait(lambda: not found("Hover information"), "unrelated symbol retires the exact hover")
+    resize(550., 425.)
+    source_point = point_at(at_offset)
+    command(4, "hover")
+    wait(lambda: found("Hover information"), "fresh hover at the original symbol")
+    enter_hover_panel(source_point, hover_panel())
+    mac.key(7)
+    wait(lambda: not found("Hover information") and value() != SOURCE,
+         "typing in the still-focused editor retires the hover")
+    mac.key(6, 1 << 20)
+    wait(lambda: value() == SOURCE and select() == [at_offset, 0] and focused(), "Undo the typed edit")
+
+    point_at(at_offset)
+    command(4, "hover")
+    wait(lambda: found("Hover information"), "new hover after Undo")
     mac.key(53)
     wait(lambda: not found("Hover information"), "Escape retires hover")
 
@@ -344,6 +394,7 @@ def main():
         "binary": str(binary), "sha256": digest.hexdigest(), "status": "passed",
         "keyboardCompletionOneUndo": True, "completionDetailAXAndCompact": True,
         "completionPointerAndOrdinaryTab": True, "delayedCaretChangeRejected": True,
+        "hoverPointerTravelAndReflow": True, "hoverUnrelatedSymbolAndTypingRetire": True,
         "actualJapaneseIMEAndRestoredInputSources": True, "closeJoinedProducer": True,
         "captures": sorted(str(path) for path in output.glob("*.png")),
         **observed,

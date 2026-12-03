@@ -363,11 +363,15 @@ retires, and returning to the original position requires a fresh observation.
 
 `Assistance.trigger_at_pointer` starts a pointer observation on a focused,
 painted source view. It resolves an original byte position without reading the
-source into the application. For that pointer episode, a changed byte produces
-`At_pointer`; leaving the source produces `Pointer_left`. Changing native input
-context or requesting a regular observation ends the episode. The consumer can
-start a new pointer episode explicitly. Composition retires old offers and makes
-new information unavailable until native input is eligible again.
+source into the application. A hover reply must still match the hit-tested
+byte. When its range includes that byte, the same offer stays visible over its
+source range, the painted panel, and the short gap between their facing edges.
+Resizing or scrolling checks the region again against the latest visible paint.
+Moving to other source text produces `At_pointer`, and leaving the region
+without entering source produces `Pointer_left`. Neither changes editor focus
+or selection. Changing native input context or requesting a regular observation
+ends the episode. The consumer can start a new pointer episode explicitly.
+Composition retires old offers until native input is eligible again.
 
 The [public native sample](../../examples/text_input/editor_information_test.md)
 uses `--retained-information` to show both kinds of card with delayed replies.

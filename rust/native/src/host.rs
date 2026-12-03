@@ -1985,12 +1985,13 @@ impl Render for View {
                                 view.finish_layered_toast_paint(window, cx);
                                 view.finish_document_anchor_paint(window, cx);
                                 view.refresh_completion(window, cx);
-                                view.move_assistance_pointer(
-                                    Some(window.mouse_position()),
-                                    window,
-                                    cx,
-                                );
-                                view.refresh_information(true, window, cx);
+                                if !view.refresh_information(true, window, cx) {
+                                    view.move_assistance_pointer(
+                                        Some(window.mouse_position()),
+                                        window,
+                                        cx,
+                                    );
+                                }
                                 for owner in view.progresses.values() {
                                     owner.finish_frame();
                                 }

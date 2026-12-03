@@ -79,8 +79,11 @@ The interactive path retains one delayed operation and one current command.
 Its native close receipt requires the window task to join.
 
 On a macOS arm64 desktop with Accessibility access, the physical driver runs the
-actual keyboard, pointer, IME, resize, reveal, focus and native close checks. It
-writes captures and a JSON receipt. Pass a new output directory.
+actual keyboard, pointer, IME, resize, reveal, focus and native close checks.
+The pointer moves into the already displayed information panel, stays there
+through a compact reflow, and then moves to an unrelated source symbol to
+dismiss it. Typing from the same editor focus also dismisses the panel. The
+driver writes captures and a JSON receipt. Pass a new output directory.
 
 ```sh
 python3 scripts/test_editor_assistance_macos.py \

@@ -78,6 +78,11 @@ impl View {
         let Some(pointer) = self.assistance_pointer.as_ref() else {
             return;
         };
+        if position.is_some_and(|point| {
+            self.information_keeps_pointer(&pointer.document, pointer.node, point, window, cx)
+        }) {
+            return;
+        }
         if !self.editors.get(&pointer.node).is_some_and(|editor| {
             editor.move_assistance_pointer(&pointer.document, position, window, cx)
         }) {

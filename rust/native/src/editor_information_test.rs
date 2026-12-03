@@ -46,20 +46,26 @@ impl Fixture {
         })
     }
 
+    fn information_panel(&mut self) -> Option<gpui::Bounds<Pixels>> {
+        self.cx
+            .update(|_, cx| self.view.read(cx).information.as_ref()?.painted_panel())
+    }
+
+    fn move_information_pointer(&mut self, position: gpui::Point<Pixels>) {
+        self.cx
+            .simulate_mouse_move(position, None, gpui::Modifiers::default());
+        self.paint();
+    }
+
     fn move_pointer(&mut self, start: i64, end: i64) {
         let query = self.query(Target::Range(Range { start, end }));
         let Observation::Visible(_, target) = self.read(query) else {
             panic!("test pointer needs painted source");
         };
-        self.cx.simulate_mouse_move(
-            point(
-                px((target.x + target.width / 3.) as f32),
-                px((target.y + target.height / 2.) as f32),
-            ),
-            None,
-            gpui::Modifiers::default(),
-        );
-        self.paint();
+        self.move_information_pointer(point(
+            px((target.x + target.width / 3.) as f32),
+            px((target.y + target.height / 2.) as f32),
+        ));
     }
 }
 
@@ -130,6 +136,74 @@ fn editor_information_pointer_episode_fences_old_content_even_after_return() {
     );
     f.move_pointer(4, 5);
     assert_eq!(f.assistance(wire::Request::Await), Ok(None));
+}
+
+#[test]
+fn editor_information_hover_survives_actual_gap_and_panel_reflow() {
+    let mut f = Fixture::new("let café = get(x)");
+    f.activate();
+    assert_eq!(
+        f.assistance(wire::Request::Configure(wire::Mode::Enabled(None))),
+        Ok(ACK)
+    );
+    f.move_pointer(4, 5);
+    let request = f.ask_information(wire::Request::TriggerAtPointer);
+    let range = Some(Range { start: 4, end: 9 });
+    let hover = Content::Hover("The current source symbol has information.".into());
+    assert_eq!(f.information(&request, range, hover.clone()), Ok(ACK));
+    f.paint();
+
+    let anchor = f.information_anchor().expect("painted source anchor");
+    let panel = f.information_panel().expect("painted hover panel");
+    let x = anchor.left().max(panel.left())
+        + (anchor.right().min(panel.right()) - anchor.left().max(panel.left())) / 2.;
+    let gap_y = if panel.bottom() <= anchor.top() {
+        (panel.bottom() + anchor.top()) / 2.
+    } else {
+        (panel.top() + anchor.bottom()) / 2.
+    };
+    f.move_information_pointer(point(x, gap_y));
+    assert_eq!(f.information_panel(), Some(panel));
+    f.move_information_pointer(point(x, panel.top() + panel.size.height / 2.));
+    assert_eq!(f.information_panel(), Some(panel));
+
+    f.cx.simulate_resize(size(px(224.), px(240.)));
+    f.paint();
+    let compact = f
+        .information_panel()
+        .expect("current panel at the new viewport");
+    assert_ne!(compact, panel);
+    assert_eq!(
+        f.edit(|state, window, cx| (
+            state.value().to_string(),
+            state.bridge_selection(),
+            state.bridge_history_bytes(),
+            state.focus_handle(cx).is_focused(window)
+        )),
+        ("let café = get(x)".into(), (0, 0), 0, true)
+    );
+    f.move_pointer(12, 13);
+    assert!(f.information_panel().is_none());
+    let next = f.take_information_request();
+    assert_ne!(next.request_id, request.request_id);
+    assert_eq!(
+        f.information(&request, range, hover.clone()),
+        Err(document::Error::StaleRequest)
+    );
+
+    f.move_pointer(4, 5);
+    let again = f.take_information_request();
+    assert_eq!(f.information(&again, range, hover.clone()), Ok(ACK));
+    f.paint();
+    let panel = f.information_panel().unwrap();
+    f.move_information_pointer(panel.center());
+    f.cx.simulate_keystrokes("x");
+    f.paint();
+    assert!(f.information_panel().is_none());
+    assert_eq!(
+        f.information(&again, range, hover),
+        Err(document::Error::StaleRequest)
+    );
 }
 
 #[test]

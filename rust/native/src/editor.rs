@@ -54,7 +54,7 @@ mod anchor;
 #[path = "editor_completion_editor.rs"]
 mod completion;
 #[path = "editor_information_editor.rs"]
-mod information;
+pub(super) mod information;
 
 #[cfg(all(test, feature = "native-image-tests"))]
 #[path = "editor_layout_test.rs"]
