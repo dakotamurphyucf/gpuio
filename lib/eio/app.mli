@@ -82,6 +82,16 @@ module Window : sig
 
   val is_closed : t -> bool
 
+  (** Observe a rejected source-document placement on this window. A rejection
+      leaves the last accepted native tree mounted. Change the desired view to
+      remove the invalid placement before retrying. *)
+  val on_editor_document_mount_error
+    :  t
+    -> (Gpuio.Editor_document.Handle.t
+        -> Gpuio.Editor_document.Mount_error.t
+        -> unit Bonsai.Effect.t)
+    -> unit
+
   (** Native opening has been acknowledged, closing has not begun and the
       application is not stopping. This is not the negation of [is_closed]: both
       are false while opening. It does not imply focus, visibility, a rendered
@@ -145,6 +155,15 @@ module Window : sig
       -> (Gpuio.Text_input.Snapshot.t, Gpuio.Text_input.Command_error.t) Result.t
            Bonsai.Effect.t
 
+    (** These commands accept only the exact retained controller and attachment
+        in the acknowledged tree. Native dispatch rechecks the node generation. *)
+    val retained_editor_command
+      :  t
+      -> controller:Gpuio.Key.t
+      -> Gpuio.Editor_document.Attachment.t
+      -> Gpuio.Text_input.Command.t
+      -> (unit, Gpuio.Text_input.Command_error.t) Result.t Bonsai.Effect.t
+
     (** Metadata-only query on the exact observed editor lease, sharing the
         ordinary editor request budget and close/correlation checks. *)
     val editor_content_hint_status
@@ -182,6 +201,14 @@ module Window : sig
       -> ( Gpuio.Text_input.Search.Response.t * Gpuio.Text_input.Snapshot.t option
            , Gpuio.Text_input.Command_error.t )
            Result.t
+           Bonsai.Effect.t
+
+    val retained_editor_search
+      :  t
+      -> controller:Gpuio.Key.t
+      -> Gpuio.Editor_document.Attachment.t
+      -> Gpuio.Text_input.Search.Command.t
+      -> (Gpuio.Text_input.Search.Response.t, Gpuio.Text_input.Command_error.t) Result.t
            Bonsai.Effect.t
 
     (** Correlated slider commands bound to the exact observed window/node lease. *)
@@ -242,6 +269,19 @@ module Window : sig
 end
 
 module Expert : sig
+  val owns_window : t -> Window.t -> bool
+
+  val editor_document
+    :  t
+    -> Gpuio_protocol.Wire.Editor_document.Request.t
+    -> Gpuio_protocol.Wire.Editor_document.Response.t Bonsai.Effect.t
+
+  val await_editor_document_change
+    :  t
+    -> Gpuio_protocol.Wire.Editor_document.Handle.t
+    -> after:int64
+    -> Gpuio_protocol.Wire.Editor_document.Response.t
+
   (** Application-scoped OS notifications: 16 pending requests plus a reserved
       close lane. [Close] permanently disables this application's service.
       Terminal shutdown resolves outstanding requests with [Closed]. *)

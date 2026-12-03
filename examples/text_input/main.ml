@@ -8,17 +8,35 @@ module View = Gpuio_bonsai.View
 
 let component ~self_test ~completed ~mode window graph =
   let open B.Let_syntax in
-  let submission, set_submission = B.state "Press Enter to submit" graph in
+  let source = Input.Mode.equal mode Source_code in
+  let label = if source then "Source code" else "Message" in
+  let prompt =
+    if source then "Tab indents. Control+Tab moves focus." else "Press Enter to submit"
+  in
+  let initial_text =
+    if source && not self_test then "let greeting =\n  \"Hello\"\n" else ""
+  in
+  let editor_style =
+    let open Gpuio.Style.Property in
+    Gpuio.Style.create_exn
+      ([ Width (Gpuio.Length.px_exn 400.)
+       ; Padding (Gpuio.Length.px_exn 8.)
+       ; Border_width 1.
+       ; Border_color (Gpuio.Color.rgb_exn 0x888888)
+       ]
+       @ if source then [ Height (Gpuio.Length.px_exn 160.) ] else [])
+  in
+  let submission, set_submission = B.state prompt graph in
   let shown, set_shown = B.state true graph in
-  let mount_text, set_mount_text = B.state "" ~equal:String.equal graph in
+  let mount_text, set_mount_text = B.state initial_text ~equal:String.equal graph in
   let sleep = B.Clock.sleep graph in
   let started = ref false in
   let submissions = ref [] in
   let config =
     Input.Config.create
       ~mode
-      ~label:"Message"
-      ~placeholder:"Type a message"
+      ~label
+      ~placeholder:(if source then "Type source code" else "Type a message")
       ~auto_focus:(not self_test)
       ()
     |> Or_error.ok_exn
@@ -226,28 +244,17 @@ let component ~self_test ~completed ~mode window graph =
          [ Padding (Gpuio.Length.px_exn 16.); Gap (Gpuio.Length.px_exn 12.) ])
     ([ View.text submission ]
      @ (if shown
-        then
-          [ Controller.view
-              ~initial_text:mount_text
-              ~style:
-                (Gpuio.Style.create_exn
-                   [ Width (Gpuio.Length.px_exn 400.)
-                   ; Padding (Gpuio.Length.px_exn 8.)
-                   ; Border_width 1.
-                   ; Border_color (Gpuio.Color.rgb_exn 0x888888)
-                   ])
-              editor
-          ]
+        then [ Controller.view ~initial_text:mount_text ~style:editor_style editor ]
         else [])
      @ [ View.button ~on_click:(E.of_thunk (fun () -> App.Window.close window)) "Close" ]
     )
 ;;
 
-let () =
+let run_inputs () =
   let self_test = Array.exists (Sys.get_argv ()) ~f:(String.equal "--self-test") in
   let completed = ref 0 in
   App.run (fun _ app ->
-    List.iter [ Input.Mode.Single_line; Multiline ] ~f:(fun mode ->
+    List.iter [ Input.Mode.Single_line; Multiline; Source_code ] ~f:(fun mode ->
       App.open_window
         app
         ~focus:(not self_test)
@@ -259,8 +266,15 @@ let () =
       |> fun (_ : App.Window.t) -> ()));
   if self_test
   then (
-    assert (!completed = 2);
+    assert (!completed = 3);
     print_endline
-      "GPUIO_EDITOR_PUBLIC_OK: two windows, UTF-8 selection, revision guard, undo/redo, \
-       stale unmount, mount seed recovery, explicit reset lease/revision guards, close")
+      "GPUIO_EDITOR_PUBLIC_OK: single-line, multiline and source windows, UTF-8 \
+       selection, revision guard, undo/redo, stale unmount, mount seed recovery, \
+       explicit reset lease/revision guards, close")
+;;
+
+let () =
+  if Array.exists (Sys.get_argv ()) ~f:(String.equal "--retained-document-self-test")
+  then Retained_document_test.run ()
+  else run_inputs ()
 ;;

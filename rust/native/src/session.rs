@@ -32,6 +32,7 @@ pub struct Session {
     stopped: bool,
     slots: Vec<Slot>,
     retained_bytes: usize,
+    pub(crate) editor_documents: crate::editor_document_store::Store,
     assets: crate::asset_store::Store,
     documents: crate::document_store::Store,
     canvases: crate::canvas_store::Store,
@@ -647,6 +648,10 @@ impl Session {
         self.retained_bytes
     }
 
+    pub(crate) fn editor_document_available_bytes(&self) -> usize {
+        MAX_SESSION_BYTES - self.retained_bytes - self.editor_documents.reserved_bytes()
+    }
+
     pub fn apply(&mut self, tx: &Transaction) -> Result<Applied, ErrorCode> {
         self.apply_guarded(tx, &[])
             .map_err(crate::tree::ApplyFailure::rejection)
@@ -672,14 +677,46 @@ impl Session {
             }
         }
         let before = window.tree.retained_bytes();
-        let budget = MAX_SESSION_BYTES - (self.retained_bytes - before);
+        let budget = self.editor_document_available_bytes() + before;
         let motion = self.motion.clone();
-        let window = self.window_mut(tx.window)?;
-        let result = window
-            .tree
-            .apply_with_admission(tx, budget, pins, |changes| {
-                motion.borrow_mut().admit(tx.window, changes)
-            })?;
+        let registry = &self.editor_documents;
+        let window = self.slots[tx.window.slot()]
+            .window
+            .as_mut()
+            .expect("checked window");
+        let result =
+            window
+                .tree
+                .apply_with_admission(tx, budget, pins, |changes, placements| {
+                    use crate::tree::ApplyFailure;
+                    use gpuio_protocol::editor_document::MountError;
+
+                    let mut documents = std::collections::BTreeSet::new();
+                    for handle in placements.values() {
+                        let attachment = registry.attachment(handle).map_err(|_| {
+                            ApplyFailure::EditorDocument(
+                                (**handle).clone(),
+                                MountError::StaleDocument,
+                            )
+                        })?;
+                        if !documents.insert(&handle.id) {
+                            return Err(ApplyFailure::EditorDocument(
+                                (**handle).clone(),
+                                MountError::AlreadyMounted,
+                            ));
+                        }
+                        if attachment.is_some_and(|attachment| attachment.window != tx.window) {
+                            return Err(ApplyFailure::EditorDocument(
+                                (**handle).clone(),
+                                MountError::AlreadyMounted,
+                            ));
+                        }
+                    }
+                    motion
+                        .borrow_mut()
+                        .admit(tx.window, changes)
+                        .map_err(ApplyFailure::from)
+                })?;
         let after = window.tree.retained_bytes();
         self.retained_bytes = self.retained_bytes - before + after;
         Ok(result)
@@ -1536,12 +1573,17 @@ impl Session {
     }
 
     pub fn shutdown(&mut self) -> Vec<Event> {
+        let mut events: Vec<Event> = self
+            .editor_documents
+            .shutdown()
+            .into_iter()
+            .map(|(id, response)| Event::EditorDocumentResponse(id, response))
+            .collect();
         self.motion.borrow_mut().close();
         self.canvases.close();
         self.charts.close();
         self.assets.close();
         self.documents.close();
-        let mut events = Vec::new();
         for slot in &mut self.slots {
             if let Some(window) = slot.window.take()
                 && let Some(correlation) = window.requested_frame

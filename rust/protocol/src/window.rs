@@ -163,6 +163,7 @@ pub enum InputKind {
     Number,
     Color,
     CommandPalette,
+    SourceEditor,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BinProtWrite)]
 pub struct Input {

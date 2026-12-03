@@ -119,6 +119,8 @@ let worker native notification_read ~self_test =
       | Frame_requested _
       | Editor_event _
       | Editor_result _
+      | Editor_document_response _
+      | Editor_document_mount_rejected _
       | Menu_result _
       | Palette_result _
       | Image_state _

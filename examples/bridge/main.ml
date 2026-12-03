@@ -117,6 +117,8 @@ let worker native notification_read =
       | Asset_response _
       | File_dialog_result _
       | Editor_result _
+      | Editor_document_response _
+      | Editor_document_mount_rejected _
       | Choice _
       | Combobox_selected _
       | Overlay_dismissed _

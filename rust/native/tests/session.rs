@@ -64,14 +64,12 @@ fn negotiation_closed_generations_and_render_requests() {
         session.validate_open(window(1), "one", 100., 100.),
         Err(ErrorCode::NotReady)
     );
-    assert_eq!(
-        session.hello(VERSION + 1, 0),
-        Err(ErrorCode::UnsupportedVersion)
-    );
-    assert_eq!(
-        session.hello(1, CAPABILITIES),
-        Err(ErrorCode::UnsupportedVersion)
-    );
+    for version in (0..VERSION).chain([VERSION + 1, i64::MAX]) {
+        assert_eq!(
+            session.hello(version, CAPABILITIES),
+            Err(ErrorCode::UnsupportedVersion)
+        );
+    }
     assert_eq!(
         session.hello(VERSION, i64::MIN),
         Err(ErrorCode::UnsupportedCapability)

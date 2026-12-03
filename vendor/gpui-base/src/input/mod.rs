@@ -62,6 +62,8 @@ mod rope_ext;
 mod search;
 #[path = "base/selection.rs"]
 mod selection;
+#[path = "editor/source_highlights.rs"]
+mod source_highlights;
 #[path = "base/state.rs"]
 mod state;
 mod textarea;
@@ -112,5 +114,8 @@ pub use native::{NativeMenu, NativeMenuItem};
 pub use rope_ext::{InputEdit, Point, RopeExt, RopeLines};
 pub use ropey::Rope;
 pub use search::{SearchMatcher, SearchSession};
+pub use source_highlights::{
+    MAX_SOURCE_HIGHLIGHT_SPANS, SourceHighlightError, SourceHighlightLayer, SourceHighlightSpan,
+};
 pub use state::*;
 pub use textarea::{Textarea, TextareaState};

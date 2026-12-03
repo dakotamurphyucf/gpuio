@@ -255,6 +255,11 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
+        // Native Tab must leave an input method's marked text and selection intact.
+        if self.bridge_composition().is_some() {
+            return;
+        }
+
         let tab_indent = self.mode.tab_size().to_string();
         let tab_len = tab_indent.len();
 
@@ -275,14 +280,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         self.undo_manager.begin_transaction();
-        self.replace_text_in_ranges(&edits, window, cx);
-        self.selections.replace_all(new_selections);
-        let after: Vec<CursorSelection> = self.selections.iter().copied().collect();
-        self.undo_manager.record_selections(before, after);
+        let applied = self.replace_text_in_ranges(&edits, window, cx);
+        if applied {
+            self.selections.replace_all(new_selections);
+            let after: Vec<CursorSelection> = self.selections.iter().copied().collect();
+            self.undo_manager.record_selections(before, after);
+            self.scroll_to(self.cursor(), None, cx);
+            cx.notify();
+        }
         self.undo_manager.commit_transaction();
-
-        self.scroll_to(self.cursor(), None, cx);
-        cx.notify();
     }
 
     /// Build the per-line edits and resulting selections for a block

@@ -7,6 +7,7 @@ or the gallery's macOS interaction driver, which closes and reaps its app.
 """
 import argparse
 import atexit
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,7 +23,7 @@ parser.add_argument("--run", action="store_true")
 parser.add_argument("--workspace", type=Path)
 parser.add_argument("--cleanup", action="store_true",
                     help="Remove the generated workspace on interpreter exit, including build failures")
-parser.add_argument("--example", choices=["getting_started", "menus", "menu_controller", "extension_consumer", "signal_studio", "gallery"], default="extension_consumer")
+parser.add_argument("--example", choices=["getting_started", "menus", "menu_controller", "multi_file_editor", "extension_consumer", "signal_studio", "gallery"], default="extension_consumer")
 parser.add_argument("--gallery-section", default="all", help="Section passed to the macOS gallery acceptance driver with --example gallery --run")
 args = parser.parse_args()
 if args.cleanup and args.workspace:
@@ -56,7 +57,7 @@ install_targets = [str(path.relative_to(root).with_suffix(".install")) for path 
 run(["dune", "build", "-j", env["GPUIO_JOBS"], "@install", *install_targets])
 run(["dune", "install", "--prefix", str(prefix), "gpuio", *packages])
 example = root / "examples" / args.example
-composed_backend = args.example not in ("getting_started", "menus", "menu_controller")
+composed_backend = args.example not in ("getting_started", "menus", "menu_controller", "multi_file_editor")
 if composed_backend:
     shutil.copytree(root / "examples/extension_package", consumer / "component")
     backend_example = root / "examples/extension_consumer" if args.example == "gallery" else example
@@ -99,8 +100,12 @@ if args.example == "gallery":
     # A fresh linked process validates both schemas without creating a window.
     subprocess.run([str(consumer / "_build/default/main.exe"), "--check-catalogs"],
                    check=True, env=env, timeout=30)
+executable = consumer / "_build/default/main.exe"
+if args.example == "multi_file_editor" and not args.run:
+    with executable.open("rb") as binary:
+        digest = hashlib.file_digest(binary, "sha256").hexdigest()
+    print(f"INDEPENDENT_MULTI_FILE_EDITOR_SHA256 {digest}")
 if args.run:
-    executable = consumer / "_build/default/main.exe"
     if args.example == "gallery":
         arguments = [sys.executable, str(root / "scripts/test_gallery.py"),
                      "--executable", str(executable), "--section", args.gallery_section]
@@ -118,6 +123,12 @@ if args.run:
                 pass
             driver.wait()
             raise
+    elif args.example == "multi_file_editor":
+        arguments = [sys.executable, str(root / "scripts/test_multi_file_editor.py"),
+                     "--binary", str(executable)]
+        if sys.platform == "darwin":
+            arguments.append("--residency")
+        subprocess.run(arguments, check=True, env=env, timeout=85)
     else:
         mode = "--self-test" if args.example == "signal_studio" else "--smoke"
         subprocess.run([str(executable), mode], check=True, env=env, timeout=75)

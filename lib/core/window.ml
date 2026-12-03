@@ -58,7 +58,7 @@ module Input = struct
 
   let same_text_input t snapshot =
     (match t.input.kind with
-     | Input | Textarea | Combobox -> true
+     | Input | Textarea | Source_editor | Combobox -> true
      | Otp | Number | Color | Command_palette -> false)
     && same_owner t (Text_input.Expert.window snapshot) (Text_input.Expert.node snapshot)
   ;;

@@ -98,3 +98,36 @@ let%expect_test "invalid generations, unbounded envelopes and trailing bytes fai
     true
     true |}]
 ;;
+
+let%expect_test "source editor retains its tag and requires bridge epoch seven" =
+  let source =
+    let handler = Handler_id.create ~slot:0L ~generation:1L |> Or_error.ok_exn in
+    Wire.Message.Apply
+      { window
+      ; base = 0L
+      ; revision = 1L
+      ; operations = [ Create (root, Source_editor, "x", Some handler) ]
+      }
+  in
+  Eio_main.run (fun env ->
+    let cwd = Eio.Stdenv.cwd env in
+    let fixture = load_hex Eio.Path.(cwd / "bridge-source-editor.hex") in
+    let encoded = Wire.Message.encode source |> Or_error.ok_exn in
+    Expect_test_helpers_core.require_equal [%here] (module String) fixture encoded);
+  let focused_kind =
+    Bin_prot.Utils.bin_dump [%bin_writer: Wire.Window.Input_kind.t] Source_editor
+    |> Bigstring.to_string
+  in
+  Expect_test_helpers_core.require_equal [%here] (module String) "\007" focused_kind;
+  let welcome ~protocol_version =
+    Wire.validate_welcome ~protocol_version ~available_capabilities:Wire.capabilities
+  in
+  print_s [%sexp (Result.is_ok (welcome ~protocol_version:6L) : bool)];
+  print_s [%sexp (Result.is_ok (welcome ~protocol_version:7L) : bool)];
+  print_s [%sexp (Result.is_ok (welcome ~protocol_version:8L) : bool)];
+  [%expect
+    {|
+    false
+    true
+    false |}]
+;;

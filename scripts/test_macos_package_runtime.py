@@ -116,7 +116,7 @@ def check_denial(prefix, environment, directory, paths):
     return observations
 
 
-def exercise(app, child, output, workspace, board):
+def exercise(app, child, output, workspace):
     # CoreFoundation can terminate an invalid native call with SIGTRAP. The
     # default faulthandler set omits that signal, so preserve its Python stack
     # before chaining to the original fatal behavior (never turn it into a pass).
@@ -140,10 +140,12 @@ def exercise(app, child, output, workspace, board):
             mac.release(mac.wait_find(TITLE, alternate, 'AXButton'))
             screenshot(mac, output / f'gallery-assets-{alternate.lower()}.png', title=TITLE)
             mac.press(TITLE, alternate)
-            observations = selections(mac, board, source_only=False)
+            from mac_clipboard import preserved_clipboard
+            with preserved_clipboard() as board:
+                observations = selections(mac, board, source_only=False)
             mac.close(TITLE)
             return {'checks': ['embedded-images', 'native-actions', 'source-editor-selections'],
-                    'selections': observations}
+                    'selections': observations, 'clipboard_restored': True}
         if app == 'signal_studio':
             from test_signal_studio import Studio
             mac = Studio(child, output / 'application.log')
@@ -172,7 +174,6 @@ def main():
     if platform.system() != 'Darwin':
         parser.error('Requires a real macOS desktop')
     from test_agent_chat import Mac
-    from mac_clipboard import preserved_clipboard
     Mac.require_accessibility()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -213,12 +214,12 @@ def main():
                     'Native attachment λ\nRead through Eio and rendered as a document.\n')
             elif package['app'] == 'signal_studio':
                 arguments = ['--exit-on-close']
-            with preserved_clipboard() as board, (output / 'application.log').open('w') as log:
+            with (output / 'application.log').open('w') as log:
                 child = subprocess.Popen([*prefix, str(executable), *arguments], cwd=workspace,
                                          env=environment, stdout=log, stderr=subprocess.STDOUT)
                 try:
                     signal.alarm(180)
-                    report.update(exercise(package['app'], child, output, workspace, board))
+                    report.update(exercise(package['app'], child, output, workspace))
                     if child.wait(timeout=15):
                         raise RuntimeError('Packaged app exited unsuccessfully')
                     if package['app'] == 'agent_chat' and 'GPUIO_AGENT_CHAT_NATIVE_APP_RETURNED' not in (output / 'application.log').read_text():
@@ -232,7 +233,6 @@ def main():
                         except subprocess.TimeoutExpired:
                             child.kill()
                             child.wait()
-            report['clipboard_restored'] = True
             report['complete'] = True
     except BaseException as error:
         report['error'] = f'{type(error).__name__}: {error}'

@@ -2106,6 +2106,52 @@
     },
     {
       "sources": [
+        "examples/multi_file_editor/main.ml"
+      ],
+      "role": "application-entry",
+      "walkthroughs": [
+        "examples/multi_file_editor/workspace.md"
+      ],
+      "review": "reviewed"
+    },
+    {
+      "sources": [
+        "examples/multi_file_editor/workspace.ml",
+        "examples/multi_file_editor/workspace.mli"
+      ],
+      "role": "component",
+      "walkthroughs": [
+        "examples/multi_file_editor/workspace.md"
+      ],
+      "review": "reviewed"
+    },
+    {
+      "sources": [
+        "examples/multi_file_editor/files.ml",
+        "examples/multi_file_editor/files.mli",
+        "examples/multi_file_editor/source.ml",
+        "examples/multi_file_editor/source.mli"
+      ],
+      "role": "support",
+      "walkthroughs": [
+        "examples/multi_file_editor/support.md"
+      ],
+      "review": "reviewed"
+    },
+    {
+      "sources": [
+        "examples/multi_file_editor/smoke_test.ml",
+        "examples/multi_file_editor/smoke_test.mli",
+        "examples/multi_file_editor/test/source_test.ml"
+      ],
+      "role": "test-support",
+      "walkthroughs": [
+        "examples/multi_file_editor/qualification.md"
+      ],
+      "review": "reviewed"
+    },
+    {
+      "sources": [
         "examples/notification/main.ml"
       ],
       "role": "application-entry",
@@ -2687,6 +2733,16 @@
       "role": "application-entry",
       "walkthroughs": [
         "examples/text_input/main.md"
+      ],
+      "review": "reviewed"
+    },
+    {
+      "sources": [
+        "examples/text_input/retained_document_test.ml"
+      ],
+      "role": "test-support",
+      "walkthroughs": [
+        "examples/text_input/retained_document_test.md"
       ],
       "review": "reviewed"
     },

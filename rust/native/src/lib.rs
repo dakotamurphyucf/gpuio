@@ -109,6 +109,7 @@ mod carousel_track_motion;
 pub mod carousel_track_state;
 mod carousel_track_wheel;
 mod editor_accessibility;
+mod editor_document_store;
 pub mod image_host;
 pub mod list_index;
 pub mod list_state;
@@ -189,6 +190,11 @@ pub fn run_native_scroll_test() {
 #[cfg(feature = "native-tests")]
 pub fn run_native_editor_test() {
     host::editor_test::run();
+}
+
+#[cfg(feature = "native-tests")]
+pub fn run_native_editor_document_test() {
+    host::editor_document_test::run();
 }
 
 #[cfg(feature = "native-tests")]

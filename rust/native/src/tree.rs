@@ -6,6 +6,10 @@ use std::{
     sync::Arc,
 };
 
+fn source_editor_config_valid(config: &EditorConfig) -> bool {
+    config.min_rows == 1 && config.max_rows == 1 && !config.submit_on_enter
+}
+
 fn allows_children(kind: Kind) -> bool {
     matches!(
         kind,
@@ -103,6 +107,7 @@ pub struct Node {
     pub text_spans: Arc<[gpuio_protocol::text_content::Span]>,
     pub text_shimmer: Option<Arc<gpuio_protocol::text_shimmer::Config>>,
     pub editor: Option<Arc<EditorConfig>>,
+    pub editor_document: Option<Arc<gpuio_protocol::editor_document::Handle>>,
     pub editor_privacy: EditorPrivacy,
     pub editor_content_hint: Option<gpuio_protocol::input_content_hint::Hint>,
     pub editor_format: Option<Arc<gpuio_protocol::input_format::Config>>,
@@ -532,7 +537,7 @@ impl Node {
                 .editor
                 .as_ref()
                 .map_or(0, |config| config.label.len() + config.placeholder.len())
-            + if matches!(self.kind, Kind::Input | Kind::Textarea | Kind::Combobox) {
+            + if matches!(self.kind, Kind::Input | Kind::Textarea | Kind::Combobox | Kind::SourceEditor) {
                 EDITOR_RESERVED_BYTES
             } else {
                 0
@@ -563,6 +568,7 @@ struct Slot {
 
 #[derive(Debug)]
 pub struct Tree {
+    editor_documents: BTreeMap<NodeId, Arc<gpuio_protocol::editor_document::Handle>>,
     binding_owners: BTreeSet<NodeId>,
     list_query_owners: BTreeMap<NodeId, NodeId>,
     window: WindowId,
@@ -595,6 +601,7 @@ pub enum ListAction {
 impl Tree {
     pub fn new(window: WindowId) -> Self {
         Self {
+            editor_documents: BTreeMap::new(),
             window,
             binding_owners: BTreeSet::new(),
             list_query_owners: BTreeMap::new(),
@@ -624,6 +631,10 @@ impl Tree {
     }
     pub fn retained_bytes(&self) -> usize {
         self.retained_bytes
+    }
+
+    pub(crate) fn has_editor_documents(&self) -> bool {
+        !self.editor_documents.is_empty()
     }
     pub fn root(&self) -> Option<NodeId> {
         self.root
@@ -813,7 +824,7 @@ impl Tree {
         budget: usize,
         pins: &[gpuio_protocol::list::Retained],
     ) -> Result<Applied, ApplyFailure> {
-        self.apply_with_admission(tx, budget, pins, |_| Ok(()))
+        self.apply_with_admission(tx, budget, pins, |_, _| Ok(()))
     }
 
     pub(crate) fn apply_with_admission(
@@ -821,7 +832,10 @@ impl Tree {
         tx: &Transaction,
         budget: usize,
         pins: &[gpuio_protocol::list::Retained],
-        admit: impl FnOnce(&[ProgramChange]) -> Result<(), ErrorCode>,
+        admit: impl FnOnce(
+            &[ProgramChange],
+            &BTreeMap<NodeId, Arc<gpuio_protocol::editor_document::Handle>>,
+        ) -> Result<(), ApplyFailure>,
     ) -> Result<Applied, ApplyFailure> {
         if tx.window != self.window {
             return Err(ErrorCode::StaleHandle.into());
@@ -1453,7 +1467,10 @@ impl Tree {
                         .first()
                         .and_then(|id| plan.node(*id).ok())
                         .ok_or(ErrorCode::InvalidTree)?;
-                    if !matches!(child.kind, Kind::Input | Kind::Textarea) {
+                    if !matches!(
+                        child.kind,
+                        Kind::Input | Kind::Textarea | Kind::SourceEditor
+                    ) {
                         return Err(ErrorCode::InvalidTree.into());
                     }
                 }
@@ -1625,11 +1642,13 @@ impl Tree {
                     return Err(ErrorCode::InvalidTree.into());
                 }
                 match node.kind {
-                    Kind::Input | Kind::Textarea | Kind::Combobox => {
+                    Kind::Input | Kind::Textarea | Kind::Combobox | Kind::SourceEditor => {
                         let config = node.editor.as_ref().ok_or(ErrorCode::InvalidTree)?;
-                        if node.handler.is_none()
+                        if (node.handler.is_none() && node.editor_document.is_none())
                             || !config.is_valid()
                             || node.text.contains('\0')
+                            || (node.kind == Kind::SourceEditor
+                                && !source_editor_config_valid(config))
                             || (matches!(node.kind, Kind::Input | Kind::Combobox)
                                 && (config.min_rows != 1
                                     || config.max_rows != 1
@@ -1878,6 +1897,24 @@ impl Tree {
         if binding_owners.len() > gpuio_protocol::command_binding::MAX_OBSERVERS {
             return Err(ErrorCode::LimitExceeded.into());
         }
+        let mut editor_documents = self.editor_documents.clone();
+        for (index, slot) in &plan.changes {
+            if let Some(before) = self.slots.get(*index).and_then(|slot| slot.node.as_ref()) {
+                editor_documents.remove(&before.id);
+            }
+            if let Some(node) = &slot.node
+                && let Some(handle) = &node.editor_document
+            {
+                if node.kind != Kind::SourceEditor || node.editor.is_none() || !node.text.is_empty()
+                {
+                    return Err(ErrorCode::InvalidTree.into());
+                }
+                editor_documents.insert(node.id, handle.clone());
+            }
+        }
+        if editor_documents.len() > crate::editor_document_store::MAX_OPEN {
+            return Err(ErrorCode::LimitExceeded.into());
+        }
         let Plan {
             changes,
             root,
@@ -1895,12 +1932,13 @@ impl Tree {
         self.slots
             .try_reserve(slot_count - self.slots.len())
             .map_err(|_| ErrorCode::LimitExceeded)?;
-        admit(&programs)?;
+        admit(&programs, &editor_documents)?;
         self.slots.resize_with(slot_count, Slot::default);
         for (index, slot) in changes {
             self.slots[index] = slot;
         }
         self.binding_owners = binding_owners;
+        self.editor_documents = editor_documents;
         self.list_query_owners = list_query_owners;
         self.root = root;
         self.node_count = node_count;
@@ -1930,6 +1968,10 @@ pub(crate) type ProgramChange = (
 pub enum ApplyFailure {
     Rejected(ErrorCode),
     Retained(Vec<gpuio_protocol::list::Retained>),
+    EditorDocument(
+        gpuio_protocol::editor_document::Handle,
+        gpuio_protocol::editor_document::MountError,
+    ),
 }
 impl From<ErrorCode> for ApplyFailure {
     fn from(error: ErrorCode) -> Self {
@@ -1942,6 +1984,13 @@ impl ApplyFailure {
         match self {
             Self::Rejected(error) => error,
             Self::Retained(_) => ErrorCode::InvalidTree,
+            Self::EditorDocument(
+                _,
+                gpuio_protocol::editor_document::MountError::AlreadyMounted,
+            ) => ErrorCode::InvalidTree,
+            Self::EditorDocument(_, gpuio_protocol::editor_document::MountError::StaleDocument) => {
+                ErrorCode::StaleHandle
+            }
         }
     }
 }
@@ -2591,6 +2640,7 @@ impl Plan<'_> {
             | Op::ScrollList(id, ..)
             | Op::SetImage(id, ..)
             | Op::SetIconTransform(id, ..)
+            | Op::SetEditorDocument(id, ..)
             | Op::SetCanvas(id, ..)
             | Op::SetChart(id, ..)
             | Op::SetDocument(id, ..)
@@ -2719,6 +2769,7 @@ impl Plan<'_> {
                             text_spans: Arc::from([]),
                             text_shimmer: None,
                             editor: None,
+                            editor_document: None,
                             editor_privacy: EditorPrivacy::Plain,
                             editor_content_hint: None,
                             editor_format: None,
@@ -2868,10 +2919,23 @@ impl Plan<'_> {
                 self.node_count -= 1;
                 self.structural = true;
             }
+            Op::SetEditorDocument(id, handle) => {
+                if self.original.get(*id).is_some()
+                    || crate::editor_document_store::validate_identity(&handle.id).is_err()
+                    || handle.incarnation <= 0
+                {
+                    return Err(ErrorCode::InvalidTree);
+                }
+                let node = self.node_mut(*id)?;
+                if node.kind != Kind::SourceEditor || node.editor_document.is_some() {
+                    return Err(ErrorCode::InvalidTree);
+                }
+                node.editor_document = Some(Arc::new(handle.clone()));
+            }
             Op::SetText(id, text) => {
                 if matches!(
                     self.node(*id)?.kind,
-                    Kind::Input | Kind::Textarea | Kind::Combobox
+                    Kind::Input | Kind::Textarea | Kind::Combobox | Kind::SourceEditor
                 ) {
                     // Native editor contents change only through explicit commands.
                     return Err(ErrorCode::InvalidTree);
@@ -2912,7 +2976,7 @@ impl Plan<'_> {
                 node.link = Some(Arc::new(config.clone()));
             }
             Op::SetEditorSearchable(id, enabled) => {
-                if self.node(*id)?.kind != Kind::Textarea {
+                if !matches!(self.node(*id)?.kind, Kind::Textarea | Kind::SourceEditor) {
                     return Err(ErrorCode::InvalidTree);
                 }
                 self.node_mut(*id)?.editor_searchable = *enabled;
@@ -2986,10 +3050,12 @@ impl Plan<'_> {
                 self.node_mut(*id)?.editor_privacy = *privacy;
             }
             Op::SetEditor(id, config) => {
+                let kind = self.node(*id)?.kind;
                 if !matches!(
-                    self.node(*id)?.kind,
-                    Kind::Input | Kind::Textarea | Kind::Combobox
+                    kind,
+                    Kind::Input | Kind::Textarea | Kind::Combobox | Kind::SourceEditor
                 ) || !config.is_valid()
+                    || (kind == Kind::SourceEditor && !source_editor_config_valid(config))
                 {
                     return Err(ErrorCode::InvalidTree);
                 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real macOS Japanese IME acceptance in the public gallery.
+"""Real macOS Japanese IME acceptance in the public gallery and source editor.
 
 Temporarily enables/selects installed Japanese Romaji/Hiragana, then restores the
 original input sources. Requires an idle desktop and AX/screen-recording access.
@@ -26,6 +26,8 @@ from test_canvas import screenshot
 
 LABEL = 'Settings workspace name'
 COMPOSING = 'Finish composing text before resetting this field.'
+RETAINED_TITLE = 'Multi-file source editor'
+RETAINED_SEED = 'let title = "café á 界" '
 
 
 def windows(mac):
@@ -293,11 +295,105 @@ def exercise_multiline(mac, output):
         sources.close()
 
 
+def exercise_retained(mac, output, source):
+    """Drive the stock sample through the physical input source on an idle test mac."""
+    title, label, role = RETAINED_TITLE, 'Source', 'AXTextArea'
+    mac.press(title, 'Open source.txt')
+    mac.wait_text(title, 'spans · whole file')
+    sources = Sources(mac)
+    get_boolean = mac.cf.CFBooleanGetValue
+    get_boolean.restype, get_boolean.argtypes = C.c_bool, [C.c_void_p]
+
+    def composing():
+        node = mac.find(title, 'Composing text', 'AXStaticText')
+        if node:
+            mac.release(node)
+        return bool(node)
+
+    def finish(key):
+        for _ in range(3):
+            if not composing():
+                break
+            mac.key(key)
+            time.sleep(.4)
+        mac.wait_text(title, 'spans · whole file')
+        if composing():
+            raise RuntimeError('The retained sample did not leave composition')
+        return mac.field(title, label, role)
+
+    def type_romaji(keys):
+        for code in keys:
+            mac.key(code)
+            time.sleep(.15)
+        mac.wait_text(title, 'Composing text')
+        return mac.field(title, label, role)
+
+    def focus():
+        window = mac.window(title)
+        if not window:
+            raise RuntimeError('The test-owned source window is unavailable')
+        try:
+            mac.set(mac.app, 'AXFrontmost', mac.true)
+            mac.perform(window, 'AXRaise')
+        finally:
+            mac.release(window)
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            node = mac.wait_find(title, label, role)
+            try:
+                mac.set(node, 'AXFocused', mac.true)
+                value = mac.attr(node, 'AXFocused')
+                try:
+                    if value and get_boolean(value):
+                        return
+                finally:
+                    if value:
+                        mac.release(value)
+            finally:
+                mac.release(node)
+            time.sleep(.05)
+        raise RuntimeError('The retained source editor did not acquire focus')
+
+    try:
+        with japanese_source(sources, output):
+            time.sleep(.5)
+            foreground_keys(mac)
+            focus()
+            mac.key(125, flags=1 << 20)  # Command-Down to the end of the source.
+            preedit = type_romaji((45, 34, 4, 31, 45, 5, 31))
+            if not preedit.startswith(RETAINED_SEED) or preedit == RETAINED_SEED:
+                raise RuntimeError('Expected Japanese preedit after the committed prefix')
+            mac.key(49)  # Request candidate conversion before committing.
+            time.sleep(.4)
+            committed = finish(36)
+            suffix = committed.removeprefix(RETAINED_SEED)
+            if (not committed.startswith(RETAINED_SEED) or not suffix
+                    or not all(ord(c) > 127 for c in suffix)):
+                raise RuntimeError('Expected a committed Japanese suffix')
+            cancelled = type_romaji((45, 34))
+            if cancelled == committed or finish(53) != committed:
+                raise RuntimeError('Escape did not restore the committed draft')
+    finally:
+        sources.close()
+    mac.press(title, 'Save')
+    deadline = time.monotonic() + 5
+    while source.read_text() != committed:
+        if time.monotonic() >= deadline:
+            raise RuntimeError('The IME commit was not written to the fixture')
+        time.sleep(.05)
+    mac.press(title, 'Close tab')
+    mac.release(mac.wait_find(title, 'Open source.txt', 'AXButton'))
+    (output / 'retained-observations.json').write_text(json.dumps(
+        {'seed': RETAINED_SEED, 'preedit': preedit, 'committed': committed,
+         'cancel_preedit': cancelled, 'saved': True},
+        indent=2, ensure_ascii=False) + '\n')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--executable', type=Path)
-    parser.add_argument('--editor', choices=('settings','multiline'), default='settings')
+    parser.add_argument('--editor', choices=('settings', 'multiline', 'retained'), default='settings')
     parser.add_argument('--restore', type=Path, help='Recover input sources from a prior original.json; opens no app')
     args = parser.parse_args()
     if sys.platform != 'darwin':
@@ -314,7 +410,17 @@ def main():
             mac.release(mac.app)
         return
     repo = Path(__file__).resolve().parent.parent
-    executable = args.executable.resolve() if args.executable else repo / '_build/default/examples/gallery/main.exe'
+    example = 'multi_file_editor' if args.editor == 'retained' else 'gallery'
+    executable = args.executable.resolve() if args.executable else repo / f'_build/default/examples/{example}/main.exe'
+    launch = [str(executable)]
+    title = TITLE
+    if args.editor == 'retained':
+        directory = (args.output / 'retained-fixture').resolve()
+        directory.mkdir()
+        source = directory / 'source.txt'
+        source.write_text(RETAINED_SEED)
+        launch.extend((str(directory), source.name))
+        title = RETAINED_TITLE
     with executable.open('rb') as binary:
         digest = hashlib.file_digest(binary, 'sha256').hexdigest()
     (args.output / 'executable.json').write_text(json.dumps(
@@ -323,14 +429,17 @@ def main():
          'revision': subprocess.check_output(['git','rev-parse','HEAD'],cwd=repo,text=True).strip(),
          'dirty': bool(subprocess.check_output(['git','status','--porcelain'],cwd=repo,text=True))}, indent=2) + '\n')
     with (args.output / 'application.log').open('w') as log:
-        child = subprocess.Popen([str(executable)], cwd=repo, stdout=log, stderr=subprocess.STDOUT)
+        child = subprocess.Popen(launch, cwd=repo, stdout=log, stderr=subprocess.STDOUT)
         mac = None
         try:
             mac = Mac(child.pid, child)
-            (exercise_multiline if args.editor == "multiline" else exercise)(mac, args.output)
-            mac.close(TITLE)
+            if args.editor == 'retained':
+                exercise_retained(mac, args.output, source)
+            else:
+                (exercise_multiline if args.editor == "multiline" else exercise)(mac, args.output)
+            mac.close(title)
             if child.wait(timeout=15):
-                raise RuntimeError('Gallery failed to exit successfully')
+                raise RuntimeError(f'{title} failed to exit successfully')
         finally:
             if mac:
                 mac.release(mac.app)
@@ -341,7 +450,10 @@ def main():
                 except subprocess.TimeoutExpired:
                     child.kill()
                     child.wait()
-    print(f'GPUIO_MACOS_JAPANESE_IME_OK: {args.editor}, actual preedit/candidate/commit, undo/redo, cancel, source restoration, shutdown')
+    if args.editor == 'retained':
+        print('GPUIO_MACOS_JAPANESE_IME_OK: retained, preedit/commit/cancel, save, source restoration, shutdown')
+    else:
+        print(f'GPUIO_MACOS_JAPANESE_IME_OK: {args.editor}, actual preedit/candidate/commit, undo/redo, cancel, source restoration, shutdown')
 
 
 def interrupted(signum, frame):

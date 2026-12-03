@@ -9,6 +9,12 @@ let%expect_test "configuration and UTF-8 selections validate domain boundaries" 
     Result.is_error
       (Input.Config.create ~mode:Multiline ~label:"Message" ~min_rows:3 ~max_rows:2 ()));
   assert (Result.is_error (Input.validate_text ~mode:Single_line "a\nb"));
+  let source = Input.Config.create ~mode:Source_code ~label:"Source" in
+  assert (Result.is_ok (source ~searchable:true ()));
+  assert (Result.is_ok (Input.validate_text ~mode:Source_code "let α =\n  1"));
+  assert (Result.is_error (source ~submit_on_enter:true ()));
+  assert (Result.is_error (source ~max_rows:8 ()));
+  assert (Result.is_error (source ~clear_on_escape:true ()));
   assert (
     Result.is_error
       (Input.validate_text ~mode:Multiline (String.make (Input.max_text_bytes + 1) 'x')));

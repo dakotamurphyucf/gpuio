@@ -2,8 +2,9 @@
 
 OCH-41 implementation contract, 2026-10-01. The pinned
 [button review](../catalog/button-review.md) identifies the source behaviors.
-Core/Bonsai and native paths use exact protocol epoch3, which includes this
-epoch2 button contract and the later menu observation extension. Physical macOS
+The [current paired bridge](bridge-v1.md#exact-version-boundary) includes the
+button contract introduced in epoch 2 and the menu observation extension
+introduced in epoch 3. Physical macOS
 acceptance and full button-family coverage remain open.
 
 ## Public interface
@@ -136,7 +137,8 @@ and stale activation after a loading cycle without disabling another owner.
 
 Public View/Bonsai attachment and Core queued-command checks are connected with
 an accepted-state per-owner map. Both loading and command-reference changes fence
-old events; preparations do not change accepted callbacks. The exact current epoch is paired (now epoch3).
+old events; preparations do not change accepted callbacks. Both runtimes require
+the [same protocol epoch](bridge-v1.md#exact-version-boundary).
 These native foundations do not establish end-to-end or macOS GUI acceptance.
 AccessKit Busy metadata and rich spinner/progress resource coverage now pass local
 tests. The scoped macOS adapter now maps that flag to `AXElementBusy` with passing

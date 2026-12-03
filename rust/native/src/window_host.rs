@@ -177,7 +177,7 @@ pub(super) fn focused_input(view: &View, window: &Window, cx: &App) -> Option<wi
     let tree = session.tree(view.id)?;
     let owner = tree.get(node)?;
     let kind = match owner.kind {
-        Kind::Input | Kind::Textarea | Kind::Combobox => {
+        Kind::Input | Kind::Textarea | Kind::Combobox | Kind::SourceEditor => {
             let editor = view.editors.get(&node)?;
             if !editor.focus_handle(cx).is_focused(window) {
                 return None;
@@ -185,6 +185,7 @@ pub(super) fn focused_input(view: &View, window: &Window, cx: &App) -> Option<wi
             match owner.kind {
                 Kind::Input => InputKind::Input,
                 Kind::Textarea => InputKind::Textarea,
+                Kind::SourceEditor => InputKind::SourceEditor,
                 _ => InputKind::Combobox,
             }
         }

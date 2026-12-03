@@ -467,9 +467,31 @@ impl<M: InputModeKind> TextElement<M> {
         // Resolve the request against this layout before using it for either
         // caret or text geometry. Clamping only when storing the painted state
         // leaves one frame at the unbounded requested offset.
-        let deferred_scroll_offset = state
-            .deferred_scroll_offset
-            .map(|offset| state.clamp_scroll_offset(offset, scroll_size, bounds.size));
+        let reveal = state.bridge_reveal;
+        let deferred_scroll_offset = if reveal {
+            let head = state.cursor();
+            let row = state.text.offset_to_point(head).row;
+            let mut target = scroll_offset;
+            target.y = state.bridge_reveal_top(target.y, line_height, bounds.size.height);
+            if let Some(index) = last_layout
+                .visible_buffer_lines
+                .iter()
+                .position(|&line| line == row)
+                && let Some(position) = lines[index].position_for_index(
+                    head.saturating_sub(last_layout.visible_line_byte_offsets[index]),
+                    last_layout,
+                    false,
+                )
+            {
+                let width = (bounds.size.width - line_number_width - RIGHT_MARGIN).max(px(0.));
+                target.x = target.x.clamp(-position.x, width - position.x);
+            }
+            Some(state.clamp_scroll_offset(target, scroll_size, bounds.size))
+        } else {
+            state
+                .deferred_scroll_offset
+                .map(|offset| state.clamp_scroll_offset(offset, scroll_size, bounds.size))
+        };
         let mut current_row = None;
         let mut cursor_infos: Vec<CursorRenderInfo> = Vec::with_capacity(state.selections.len());
 
@@ -945,7 +967,9 @@ impl<M: InputModeKind> TextElement<M> {
             return (0..0, Vec::new(), px(0.));
         }
 
-        let mut scroll_top = if let Some(deferred_scroll_offset) = state.deferred_scroll_offset {
+        let mut scroll_top = if state.bridge_reveal {
+            state.bridge_reveal_top(state.scroll_handle.offset().y, line_height, input_height)
+        } else if let Some(deferred_scroll_offset) = state.deferred_scroll_offset {
             // Select source rows using the current content extent, before
             // shaping. Ignore completion ghost rows here: they can extend the
             // final scroll extent, but cannot introduce earlier source rows.
@@ -1521,7 +1545,7 @@ impl<M: InputModeKind> TextElement<M> {
             }
         };
         let Some(highlighter) = highlighter.as_mut() else {
-            return (!state.masked)
+            let styles = (!state.masked)
                 .then(|| {
                     compose_decoration_collections(
                         Vec::new(),
@@ -1530,6 +1554,15 @@ impl<M: InputModeKind> TextElement<M> {
                     )
                 })
                 .flatten();
+            return match state.source_highlights() {
+                None => styles,
+                Some(highlights) => {
+                    let groups = visible_buffer_lines.iter().map(|line| {
+                        text.line_start_offset(*line)..text.line_start_offset(*line + 1)
+                    });
+                    Some(highlights.compose(styles.unwrap_or_default(), groups))
+                }
+            };
         };
 
         let mut styles = Vec::with_capacity(visible_buffer_lines.len());
@@ -1637,9 +1670,10 @@ impl<M: InputModeKind> TextElement<M> {
         // which would inject extra bytes into the runs coordinate space and
         // shift every later run boundary (see `layout_lines`). Clip the
         // composed styles back to the groups.
-        styles = clip_styles_to_ranges(styles, &group_ranges);
-
-        Some(styles)
+        Some(match state.source_highlights() {
+            Some(highlights) => highlights.compose(styles, group_ranges),
+            None => clip_styles_to_ranges(styles, &group_ranges),
+        })
     }
 }
 
@@ -2661,6 +2695,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             state.scroll_size = prepaint.scroll_size;
             state.update_scroll_offset(Some(prepaint.cursor_scroll_offset), cx);
             state.deferred_scroll_offset = None;
+            state.bridge_reveal = false;
 
             // Layout consumers need changed geometry, not another notification
             // for every paint of an unchanged input.

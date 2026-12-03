@@ -279,17 +279,23 @@ impl View {
                 );
             }
         } else if let Some(editor) = self.editors.get(&id) {
-            let next = self.focus.clone();
-            let previous = self.focus.clone();
-            element = element
-                .capture_action(move |_: &gpui_base::input::IndentInline, window, cx| {
-                    next.borrow().traverse(false, window, cx);
-                    cx.stop_propagation();
-                })
-                .capture_action(move |_: &gpui_base::input::OutdentInline, window, cx| {
-                    previous.borrow().traverse(true, window, cx);
-                    cx.stop_propagation();
-                });
+            if node.kind != Kind::SourceEditor || node.editor.as_ref().is_some_and(|c| c.read_only)
+            {
+                let next = self.focus.clone();
+                let previous = self.focus.clone();
+                element = element
+                    .capture_action(move |_: &gpui_base::input::IndentInline, window, cx| {
+                        next.borrow().traverse(false, window, cx);
+                        cx.stop_propagation();
+                    })
+                    .capture_action(move |_: &gpui_base::input::OutdentInline, window, cx| {
+                        previous.borrow().traverse(true, window, cx);
+                        cx.stop_propagation();
+                    });
+            }
+            if node.kind == Kind::SourceEditor && element.style().text.font_family.is_none() {
+                element = element.font_family(crate::font_defaults::monospace(cx));
+            }
             if node.editor_frame.is_some() {
                 element = self.editor_frame_element(element, tree, node, interaction, window, cx);
             } else {

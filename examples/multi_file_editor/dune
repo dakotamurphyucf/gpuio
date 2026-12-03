@@ -1,0 +1,21 @@
+(library
+ (name multi_file_editor_support)
+ (modules files source workspace)
+ (libraries core eio gpuio gpuio.bonsai gpuio.eio bonsai)
+ (preprocess
+  (pps ppx_jane bonsai.ppx_bonsai)))
+
+(executable
+ (name main)
+ (modules main smoke_test)
+ (libraries
+  core
+  gpuio
+  gpuio.bonsai
+  gpuio.eio
+  bonsai
+  eio
+  eio_main
+  multi_file_editor_support)
+ (preprocess
+  (pps ppx_jane bonsai.ppx_bonsai)))

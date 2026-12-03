@@ -328,6 +328,14 @@ Generated from [coverage.json](coverage.json). Read the [review guide](coverage-
 | [carousel_lab.ml](navigation/carousel_lab.ml), [carousel_lab.mli](navigation/carousel_lab.mli) | component | [carousel_lab.md](navigation/carousel_lab.md) | reviewed |
 | [main.ml](navigation/main.ml) | application-entry | [main.md](navigation/main.md) | reviewed |
 | [sidebar_icons.ml](navigation/sidebar_icons.ml) | component | [sidebar_icons.md](navigation/sidebar_icons.md) | reviewed |
+## multi_file_editor
+
+| Source parts | Role | Walkthrough | Review |
+| --- | --- | --- | --- |
+| [main.ml](multi_file_editor/main.ml) | application-entry | [workspace.md](multi_file_editor/workspace.md) | reviewed |
+| [workspace.ml](multi_file_editor/workspace.ml), [workspace.mli](multi_file_editor/workspace.mli) | component | [workspace.md](multi_file_editor/workspace.md) | reviewed |
+| [files.ml](multi_file_editor/files.ml), [files.mli](multi_file_editor/files.mli), [source.ml](multi_file_editor/source.ml), [source.mli](multi_file_editor/source.mli) | support | [support.md](multi_file_editor/support.md) | reviewed |
+| [smoke_test.ml](multi_file_editor/smoke_test.ml), [smoke_test.mli](multi_file_editor/smoke_test.mli), [source_test.ml](multi_file_editor/test/source_test.ml) | test-support | [qualification.md](multi_file_editor/qualification.md) | reviewed |
 ## notification
 
 | Source parts | Role | Walkthrough | Review |
@@ -465,6 +473,7 @@ Generated from [coverage.json](coverage.json). Read the [review guide](coverage-
 | Source parts | Role | Walkthrough | Review |
 | --- | --- | --- | --- |
 | [main.ml](text_input/main.ml) | application-entry | [main.md](text_input/main.md) | reviewed |
+| [retained_document_test.ml](text_input/retained_document_test.ml) | test-support | [retained_document_test.md](text_input/retained_document_test.md) | reviewed |
 ## toasts
 
 | Source parts | Role | Walkthrough | Review |
@@ -505,4 +514,4 @@ Generated from [coverage.json](coverage.json). Read the [review guide](coverage-
 | --- | --- | --- | --- |
 | [main.ml](window_lifecycle/main.ml) | application-entry | [main.md](window_lifecycle/main.md) | reviewed |
 
-432 source files in 268 groups; 268 reviewed, 0 pending.
+443 source files in 273 groups; 273 reviewed, 0 pending.

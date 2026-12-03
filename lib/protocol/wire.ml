@@ -21,6 +21,7 @@ module Navigation_stack = Navigation_stack_wire
 module Container_query = Container_query_wire
 module Animation_program = Animation_program_wire
 module Document = Document_wire
+module Editor_document = Editor_document_wire
 module Document_diff = Document_diff_wire
 module Chart = Chart_resource_wire
 module Canvas = Canvas_resource_wire
@@ -33,8 +34,8 @@ module Desktop = Desktop_wire
 module Notification = Notification_wire
 module Grid_location = Grid_location_wire
 
-(* Epoch 3 adds MenuButton observation/placement to epoch 2 button presentation. *)
-let version = 3L
+(* Epoch 7 adds bounded source revision waits and cancellation. *)
+let version = 7L
 let capabilities = 9223372036854775807L
 let max_message_bytes = 1_048_576
 
@@ -111,6 +112,7 @@ module Kind = struct
     | Carousel_track
     | Carousel_track_group
     | Split_group
+    | Source_editor
   [@@deriving bin_io, equal, sexp_of]
 end
 
@@ -990,6 +992,7 @@ module Op = struct
     | Set_palette_layout of Node_id.t * Palette_layout_wire.t option
     | Set_palette_observed of Node_id.t * bool
     | Set_icon_transform of Node_id.t * Icon_transform_wire.t option
+    | Set_editor_document of Node_id.t * Editor_document.Handle.t
   [@@deriving bin_io, equal, sexp_of]
 end
 
@@ -1147,6 +1150,7 @@ module Message = struct
         * Palette_command_wire.Command.t
     | Menu_command of
         int64 * Window_id.t * Node_id.t * Handler_id.t * Menu_command_wire.Command.t
+    | Editor_document of int64 * Editor_document.Request.t
   [@@deriving bin_io, equal, sexp_of]
 
   let encode t =
@@ -1166,6 +1170,8 @@ module Message = struct
         Int64.(correlation <= 0L) || not (Notification.Request.valid request)
       | Desktop (correlation, request) ->
         Int64.(correlation <= 0L) || not (Desktop.Request.valid request)
+      | Editor_document (correlation, request) ->
+        Int64.(correlation <= 0L) || not (Editor_document.Request.valid request)
       | Window_command (correlation, _, command) ->
         Int64.(correlation <= 0L) || Result.is_error (Window.Command.validate command)
       | Open_configured (correlation, _, config) ->
@@ -1427,6 +1433,9 @@ module Event = struct
         int64 * Window_id.t * Node_id.t * Handler_id.t * Palette_command_wire.Response.t
     | Menu_result of
         int64 * Window_id.t * Node_id.t * Handler_id.t * Menu_command_wire.Response.t
+    | Editor_document_response of int64 * Editor_document.Response.t
+    | Editor_document_mount_rejected of
+        Window_id.t * int64 * Editor_document.Handle.t * Editor_document.Mount_error.t
   [@@deriving bin_io, equal, sexp_of]
 
   let valid_snapshot (t : Editor.Snapshot.t) =
@@ -1610,6 +1619,11 @@ module Event = struct
            [ sample.window_x; sample.window_y; sample.local_x; sample.local_y ]
            ~f:Float.is_finite
     | Menu_result (request, _, _, _, _) -> Int64.(request > 0L)
+    | Editor_document_response (request, Revision_advanced revision) ->
+      Int64.(request > 0L && revision > 0L)
+    | Editor_document_response (request, _) -> Int64.(request > 0L)
+    | Editor_document_mount_rejected (_, revision, document, _) ->
+      Int64.(revision > 0L) && Editor_document.Handle.valid document
     | Palette_result (request, _, _, _, result) ->
       Int64.(request > 0L) && Palette_command_wire.Response.valid result
     | Palette_observed (_, _, _, revision, snapshot) ->

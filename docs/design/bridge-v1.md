@@ -1,4 +1,4 @@
-# Production bridge implementation contract (encoding family v1, epoch 3)
+# Production bridge implementation contract (encoding family v1, epoch 7)
 
 Implementation contract for OCH-7. Hosted acceptance is recorded in Linear. This is separate from the private foundation smoke
 protocol. No released protocol compatibility is promised before the first API
@@ -7,25 +7,49 @@ OCaml/Rust definitions and an independent full-field fixture.
 
 ## Exact version boundary
 
-The current handshake requires **epoch 3** in both runtimes. Epochs 1–2 and unknown
+The current handshake requires **epoch 7** in both runtimes. Epochs 1–6 and unknown
 future epochs are rejected before tree operations. The legacy positive signed
-capability mask is full (bits 0–62); epoch 2 adds mandatory Op69
+capability mask is full (bits 0–62). Epoch 7 appends `Await_changes` (8) and
+`Cancel_changes` (9) to the editor document requests. Await carries a document
+handle and nonnegative source revision. It replays a retained interval, reports
+overflow or parks until progress or close. Cancel uses the same correlation and
+withdraws the matching wait without reserving an additional reply. The existing
+reply envelope carries revision advance (7), resnapshot required (8), or
+changes cancelled (9).
+
+Epoch 6 appended `Edit` (6) and
+`Navigate` (7) to the editor document requests and appends errors 15–19.
+Both requests carry the document handle, exact native attachment and source
+revision. Edit carries a sorted list of 1–128 disjoint half-open UTF-8 byte
+ranges with distinct starts, at most 262144 total replacement bytes, and a
+directed post-edit selection. Navigate carries Select (0) or Reveal (1) and a
+directed selection. Both return the existing document response and snapshot.
+
+Epoch 5 added Op129 `Set_editor_document`,
+Message24 `Editor_document`, Event82 `Editor_document_response` and Event83
+`Editor_document_mount_rejected`. A mount rejection is a terminal reply to
+the unapplied tree candidate and carries its document handle and typed
+reason. [Retained source editor ownership](editor-documents.md)
+Epoch 4 introduced Kind57 `Source_editor` and
+focused-input kind 7 `Source_editor`, reusing native editor commands, snapshots
+and search. Every existing kind, operation and capability keeps its tag.
+Epoch 2 introduced mandatory Op69
 `Set_button_presentation` for rich button content, loading and focus policy.
-Epoch 3 additionally defines Event67 `Menu_open_changed` and permits a handler
-and root placement on MenuButton nodes. Other menu presentations retain their
-previous contracts. The same unpublished epoch now includes mandatory Op70
+Epoch 3 introduced Event67 `Menu_open_changed` and allowed a handler and root
+placement on MenuButton nodes. Other menu presentations retain their previous
+contracts. The same epoch introduced mandatory Op70
 `Set_split_button (NodeId, Config option)` for validated composition and native
 hover/menu-held paint. `None` removes coordination without replacing the node.
 The same unpublished epoch extends Op60 Link configuration with a loading Boolean
 after disabled, supporting focus-preserving busy links and stale activation fencing.
 It also adds mandatory Op71 `Set_hover_observer` and Event68 `Hover_changed`
 for a separate generation-checked Button/CommandButton/Link hover subscription.
-It now also defines Kind53 `Choice_picker` and Op72 `Set_choice_picker` for
+It also introduced Kind53 `Choice_picker` and Op72 `Set_choice_picker` for
 atomic admission of the checked presentation and role-wrapped children. Event69
 `Choice_picker_event` carries its ordered selection/open/visibility/query values
 with window, node, handler and tree-revision identity. The rendered picker is
 still under implementation; this is not a new advertised capability bit.
-The same unpublished epoch appends native-editor configuration operations:
+Epoch 3 also introduced the native-editor configuration operations listed below.
 Op73 `Set_editor_privacy`, Op74 `Set_editor_frame`, Op75
 `Set_editor_content_hint`, Op76 `Set_editor_format`, Op77
 `Set_editor_validation`, Op78 `Set_text_area_layout` and Op79
@@ -39,7 +63,6 @@ editor command tag 7 and result tag 2; see [content hints](input-content-hints.m
 result tags 3/4 for last-layout metadata and accepted scroll requests.
 Both runtimes must be rebuilt together; none of these additions changes the
 release qualification status or allocates another capability bit.
-This extends the unreleased paired implementation, not a published wire epoch.
 See [menu observations and split coordination](menu-observation.md).
 No bit is reused and the sign bit is not a capability. Existing operation tags
 retain their numbers; Op60 has the paired payload extension above; the historical Rust `v1` module and this filename name the
@@ -47,7 +70,7 @@ encoding family, not a frozen compatibility implementation. Both runtimes ship
 in one release. See [button content](button-content.md) for ownership and event
 fences; stored application data has a separate compatibility contract.
 
-The same unpublished epoch appends animation easing tag 6, `Ease_in_out_cubic`
+Epoch 3 introduced animation easing tag 6, `Ease_in_out_cubic`
 (`EaseInOutCubic` in Rust), without a payload. Tags 0–5 retain their encoding.
 This is the exact piecewise cubic polynomial, not the CSS tag-4 curve. All
 animation and component-motion consumers use the shared decoder and native
@@ -515,7 +538,7 @@ the group/container. Candidate validation covers child-only and nonstructural
 updates. Native input discovers related controls from this checked shape, not
 application keys. Ordinary Press callbacks remain the application actions; the
 group adds focus, keyboard routing and auto-pause scope without another model.
-The paired unpublished epoch remains 3; no earlier tag moves.
+This relationship was introduced in epoch 3. Existing tags keep their numbers.
 
 
 ## Tab target presentation

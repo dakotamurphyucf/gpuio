@@ -70,6 +70,15 @@ impl Transport {
             }
         }
     }
+    pub(crate) fn editor_document_change(
+        &self,
+        progress: Option<crate::editor_document_store::ChangeResponse>,
+    ) {
+        if let Some((correlation, response)) = progress {
+            self.respond(Event::EditorDocumentResponse(correlation, response));
+        }
+    }
+
     pub fn respond(&self, event: Event) {
         self.mailbox
             .lock()

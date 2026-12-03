@@ -61,6 +61,128 @@ fn command(
         })
         .unwrap()
 }
+
+async fn exercise_source(
+    cx: &mut gpui::AsyncApp,
+    handle: WindowHandle<View>,
+    transport: &Transport,
+) {
+    let source = node(3);
+    assert!(matches!(
+        command(cx, handle, source, EditorCommand::Focus),
+        EditorResult::Applied(_)
+    ));
+    frame(cx, handle).await;
+    assert!(snapshot(cx, handle, source).focused);
+    assert!(matches!(
+        command(
+            cx,
+            handle,
+            source,
+            EditorCommand::Replace(
+                "let α = 1".into(),
+                EditorSelectionPolicy::Start,
+                EditorUndoPolicy::Reset,
+                None
+            )
+        ),
+        EditorResult::Applied(_)
+    ));
+    key(cx, handle, "tab");
+    let indented = snapshot(cx, handle, source);
+    assert_eq!(indented.text, "  let α = 1");
+    assert!(indented.focused);
+    key(cx, handle, "shift-tab");
+    assert_eq!(snapshot(cx, handle, source).text, "let α = 1");
+    command(cx, handle, source, EditorCommand::Undo);
+    assert_eq!(snapshot(cx, handle, source).text, indented.text);
+    command(cx, handle, source, EditorCommand::Redo);
+    assert_eq!(snapshot(cx, handle, source).text, "let α = 1");
+
+    let end = "let α = 1".len() as i64;
+    command(
+        cx,
+        handle,
+        source,
+        EditorCommand::Select(EditorSelection {
+            anchor: end,
+            head: end,
+        }),
+    );
+    transport.mailbox.lock().unwrap().drain(256);
+    key(cx, handle, "enter");
+    assert_eq!(snapshot(cx, handle, source).text, "let α = 1\n");
+    assert!(
+        !transport
+            .mailbox
+            .lock()
+            .unwrap()
+            .drain(256)
+            .iter()
+            .any(|event| matches!(
+                event,
+                Event::EditorEvent(_, _, _, _, EditorEventKind::Submitted, _)
+            ))
+    );
+    #[cfg(target_os = "macos")]
+    {
+        native_text(cx, handle, "に", true);
+        let marked = snapshot(cx, handle, source);
+        assert!(marked.composition.is_some());
+        key(cx, handle, "tab");
+        assert_eq!(snapshot(cx, handle, source), marked);
+        native_text(cx, handle, "日本", false);
+        let committed = snapshot(cx, handle, source);
+        assert_eq!(committed.text, "let α = 1\n日本");
+        assert!(committed.composition.is_none());
+        command(cx, handle, source, EditorCommand::Undo);
+        assert_eq!(snapshot(cx, handle, source).text, "let α = 1\n");
+        command(cx, handle, source, EditorCommand::Redo);
+        assert_eq!(snapshot(cx, handle, source).text, committed.text);
+    }
+
+    #[cfg(target_os = "macos")]
+    let primary = "cmd";
+    #[cfg(not(target_os = "macos"))]
+    let primary = "ctrl";
+    let text = snapshot(cx, handle, source).text;
+    key(cx, handle, &format!("{primary}-a"));
+    key(cx, handle, &format!("{primary}-c"));
+    assert_eq!(
+        cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some(text.clone())
+    );
+    key(cx, handle, &format!("{primary}-x"));
+    assert!(snapshot(cx, handle, source).text.is_empty());
+    key(cx, handle, &format!("{primary}-v"));
+    assert_eq!(snapshot(cx, handle, source).text, text);
+
+    key(cx, handle, "ctrl-tab");
+    frame(cx, handle).await;
+    assert!(snapshot(cx, handle, node(1)).focused);
+    command(cx, handle, source, EditorCommand::Focus);
+    frame(cx, handle).await;
+    key(cx, handle, "ctrl-shift-tab");
+    frame(cx, handle).await;
+    assert!(snapshot(cx, handle, node(2)).focused);
+
+    use gpuio_protocol::editor_search::{Case, Command};
+    command(
+        cx,
+        handle,
+        source,
+        EditorCommand::Search(Command::Open(false)),
+    );
+    let EditorResult::SearchObserved(search) = command(
+        cx,
+        handle,
+        source,
+        EditorCommand::Search(Command::SetQuery("α".into(), Case::Sensitive)),
+    ) else {
+        panic!("source search did not return a snapshot");
+    };
+    assert_eq!(search.match_count, 1);
+}
 #[cfg(target_os = "macos")]
 pub(super) fn native_view(cx: &mut gpui::AsyncApp, handle: WindowHandle<View>) -> usize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -475,6 +597,52 @@ async fn exercise(
             }
         }
     }
+    let applied = session
+        .borrow_mut()
+        .apply(&Transaction {
+            window: window_id,
+            base: 5,
+            revision: 6,
+            operations: vec![
+                Op::Create(
+                    node(3),
+                    Kind::SourceEditor,
+                    "".into(),
+                    Some(gpuio_protocol::HandlerId::from_parts(3, 1).unwrap()),
+                ),
+                Op::SetEditor(
+                    node(3),
+                    EditorConfig {
+                        label: "Source".into(),
+                        placeholder: "".into(),
+                        read_only: false,
+                        disabled: false,
+                        submit_on_enter: false,
+                        auto_focus: false,
+                        min_rows: 1,
+                        max_rows: 1,
+                    },
+                ),
+                Op::SetEditorSearchable(node(3), true),
+                Op::SetStyle(
+                    node(3),
+                    vec![Style::Fields(vec![
+                        Field::Width(Length::Px(400.)),
+                        Field::Height(Length::Px(100.)),
+                    ])],
+                ),
+                Op::Splice(node(0), 2, 0, vec![node(3)]),
+            ],
+        })
+        .unwrap();
+    handle
+        .update(cx, |view, window, cx| {
+            view.update_editors(&applied.dirty, window, cx);
+            cx.notify();
+        })
+        .unwrap();
+    frame(cx, handle).await;
+    exercise_source(cx, handle, &transport).await;
     session.borrow_mut().close(window_id).unwrap();
     assert_eq!(
         command(cx, handle, node(2), EditorCommand::Focus),
@@ -593,6 +761,9 @@ pub fn run() {
     }
     println!(
         "GPUIO_EDITOR_NATIVE_OK: actual window/input, graphemes, clipboard, Tab/Shift-Tab, key policy, revision guard, auto-grow, resize and close"
+    );
+    println!(
+        "GPUIO_SOURCE_EDITOR_NATIVE_OK: native indentation, newline, undo/redo, clipboard, focus traversal and search"
     );
     #[cfg(target_os = "macos")]
     println!(

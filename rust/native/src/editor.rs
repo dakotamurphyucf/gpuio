@@ -7,7 +7,8 @@ use gpui::{
     InteractiveElement, IntoElement, StatefulInteractiveElement, Subscription, Window,
 };
 use gpui_base::input::{
-    BridgeSubmission, InputBaseState, InputModeKind, InputState, TextareaState,
+    BridgeSubmission, EditorState, InputBaseState, InputModeKind, InputState, SourceHighlightError,
+    SourceHighlightLayer, SourceHighlightSpan, TextareaState,
 };
 use gpuio_protocol::{NodeId, WindowId, v1::*};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -37,6 +38,9 @@ mod search;
 #[path = "editor_viewport.rs"]
 mod viewport;
 
+#[path = "editor_document_edit.rs"]
+mod document_edit;
+
 #[path = "editor_layout.rs"]
 mod layout;
 
@@ -58,11 +62,15 @@ struct Route {
     session: SharedSession,
     gate: super::focus::Shared,
     transport: Arc<Transport>,
+    document: Option<Arc<gpuio_protocol::editor_document::Handle>>,
     last: RefCell<Option<EditorSnapshot>>,
     last_search: RefCell<Option<gpuio_protocol::editor_search::Snapshot>>,
 }
 impl Route {
     fn publish_search<M: InputModeKind>(&self, state: &InputBaseState<M>) {
+        if self.document.is_some() {
+            return;
+        }
         use gpuio_protocol::editor_search::Mode;
         let event = {
             let session = self.session.borrow();
@@ -75,7 +83,7 @@ impl Route {
             let Some(handler) = node.handler else {
                 return;
             };
-            if node.kind != Kind::Textarea {
+            if !matches!(node.kind, Kind::Textarea | Kind::SourceEditor) {
                 return;
             }
             let mut last = self.last_search.borrow_mut();
@@ -125,7 +133,38 @@ impl Route {
             })
             .then_some(owner)
     }
+    fn record_revision(&self, revision: i64) {
+        if let Some(document) = &self.document {
+            let progress = self.session.borrow_mut().editor_documents.observe(
+                document,
+                gpuio_protocol::editor_document::Attachment {
+                    window: self.window,
+                    node: self.node,
+                },
+                revision,
+            );
+            self.transport.editor_document_change(progress);
+        }
+    }
+
+    fn publish_changed<M: InputModeKind>(
+        &self,
+        state: &InputBaseState<M>,
+        window: &Window,
+        cx: &App,
+    ) {
+        if self.document.is_some() {
+            self.record_revision(state.bridge_revision());
+            return;
+        }
+        self.publish(snapshot(state, window, cx), EditorEventKind::Changed);
+    }
+
     fn publish(&self, snapshot: EditorSnapshot, kind: EditorEventKind) {
+        if self.document.is_some() {
+            self.record_revision(snapshot.revision);
+            return;
+        }
         let event = {
             let session = self.session.borrow();
             let Some(tree) = session.tree(self.window) else {
@@ -210,10 +249,7 @@ fn subscribe<T: 'static, M: InputModeKind>(
     let changed = route.clone();
     vec![
         cx.observe_in(state, window, move |_, state, window, cx| {
-            changed.publish(
-                snapshot(state.read(cx), window, cx),
-                EditorEventKind::Changed,
-            );
+            changed.publish_changed(state.read(cx), window, cx);
             changed.publish_search(state.read(cx));
             cx.notify();
         }),
@@ -221,6 +257,9 @@ fn subscribe<T: 'static, M: InputModeKind>(
             state,
             window,
             move |_, _, event: &BridgeSubmission, _, _| {
+                if route.document.is_some() {
+                    return;
+                }
                 route.publish(
                     EditorSnapshot {
                         revision: event.revision,
@@ -500,8 +539,16 @@ pub(super) fn apply<M: InputModeKind>(
             assert!(state.bridge_select(anchor, head, cx));
         }
         EditorCommand::Focus => state.focus(window, cx),
-        EditorCommand::Undo => state.bridge_undo(window, cx),
-        EditorCommand::Redo => state.bridge_redo(window, cx),
+        EditorCommand::Undo => {
+            if !state.bridge_undo(window, cx) {
+                return Err(EditorError::LimitExceeded);
+            }
+        }
+        EditorCommand::Redo => {
+            if !state.bridge_redo(window, cx) {
+                return Err(EditorError::LimitExceeded);
+            }
+        }
         EditorCommand::Submit | EditorCommand::ReadSnapshot => (),
         EditorCommand::ReadContentHintStatus
         | EditorCommand::ReadViewport
@@ -515,6 +562,7 @@ pub(super) fn apply<M: InputModeKind>(
 enum State {
     Input(Entity<InputState>),
     Textarea(Entity<TextareaState>),
+    SourceEditor(Entity<EditorState>),
 }
 pub(super) struct Instance {
     state: State,
@@ -528,6 +576,7 @@ pub(super) struct Instance {
     frame: Option<Arc<gpuio_protocol::editor_frame::Config>>,
     accessibility: Option<Arc<gpuio_protocol::accessibility::Config>>,
     route: Rc<Route>,
+    document: Option<Arc<gpuio_protocol::editor_document::Handle>>,
     _subscriptions: Vec<Subscription>,
     combobox: Option<Rc<RefCell<super::combobox::State>>>,
 }
@@ -537,6 +586,7 @@ impl Instance {
         match &self.state {
             State::Input(state) => state.read(cx).input_bounds(),
             State::Textarea(state) => state.read(cx).input_bounds(),
+            State::SourceEditor(state) => state.read(cx).input_bounds(),
         }
     }
 
@@ -548,6 +598,10 @@ impl Instance {
                 Box::new(move || weak.upgrade().is_some())
             }
             State::Textarea(state) => {
+                let weak = state.downgrade();
+                Box::new(move || weak.upgrade().is_some())
+            }
+            State::SourceEditor(state) => {
                 let weak = state.downgrade();
                 Box::new(move || weak.upgrade().is_some())
             }
@@ -574,6 +628,7 @@ impl Instance {
             session,
             gate,
             transport,
+            document: node.editor_document.clone(),
             last: RefCell::new(None),
             last_search: RefCell::new(None),
         });
@@ -604,6 +659,59 @@ impl Instance {
                 )
             });
             (State::Input(entity), subscriptions)
+        } else if node.kind == Kind::SourceEditor {
+            let seed = node.editor_document.as_ref().map(|handle| {
+                route
+                    .session
+                    .borrow_mut()
+                    .editor_documents
+                    .attach(
+                        handle,
+                        gpuio_protocol::editor_document::Attachment {
+                            window: id,
+                            node: node.id,
+                        },
+                    )
+                    .expect("validated retained editor attachment")
+            });
+            let entity = cx.new(|cx| {
+                let mut state = EditorState::new(window, cx)
+                    .soft_wrap(false)
+                    .folding(false)
+                    .auto_close(false)
+                    .line_number(true)
+                    .bridge_single_selection()
+                    .default_value(
+                        seed.as_ref()
+                            .map_or_else(|| node.text.to_string(), |seed| seed.text.to_string()),
+                    )
+                    .bridge_max_bytes(MAX_TEXT_BYTES)
+                    .bridge_history_budget(EDITOR_HISTORY_BYTES);
+                if let Some(seed) = &seed {
+                    state = state.bridge_report_unmark();
+                    state.bridge_restore_revision(seed.revision);
+                    assert!(state.bridge_select(
+                        seed.selection.anchor as usize,
+                        seed.selection.head as usize,
+                        cx
+                    ));
+                }
+                state
+            });
+            let subscriptions = subscribe(&entity, route.clone(), window, cx);
+            entity.update(cx, |state, cx| {
+                state.set_searchable(node.editor_searchable, cx);
+                configure(
+                    state,
+                    &config,
+                    EditorPrivacy::Plain,
+                    None,
+                    route.clone(),
+                    window,
+                    cx,
+                );
+            });
+            (State::SourceEditor(entity), subscriptions)
         } else {
             let entity = cx.new(|cx| {
                 TextareaState::new(window, cx)
@@ -640,6 +748,7 @@ impl Instance {
             frame: node.editor_frame.clone(),
             accessibility: node.accessibility.clone(),
             route,
+            document: node.editor_document.clone(),
             _subscriptions: subscriptions,
             combobox,
         };
@@ -656,16 +765,25 @@ impl Instance {
             .borrow()
             .tree(id)
             .is_some_and(|tree| instance.route.picker_owner(tree).is_some());
-        if !picker_query {
+        // Retained placement is acknowledged by the tree transaction.
+        // Its source is read only through a correlated request.
+        if instance.document.is_none() && !picker_query {
             instance
                 .route
                 .publish(instance.snapshot(window, cx), EditorEventKind::Changed);
         }
-        if let State::Textarea(entity) = &instance.state {
-            instance.route.publish_search(entity.read(cx));
-        }
+        instance.publish_search(cx);
         instance
     }
+
+    fn publish_search(&self, cx: &App) {
+        match &self.state {
+            State::Input(_) => (),
+            State::Textarea(entity) => self.route.publish_search(entity.read(cx)),
+            State::SourceEditor(entity) => self.route.publish_search(entity.read(cx)),
+        }
+    }
+
     pub(super) fn configure(
         &mut self,
         node: &crate::tree::Node,
@@ -681,6 +799,7 @@ impl Instance {
             match &self.state {
                 State::Input(entity) => entity.update(cx, |_, cx| cx.notify()),
                 State::Textarea(entity) => entity.update(cx, |_, cx| cx.notify()),
+                State::SourceEditor(entity) => entity.update(cx, |_, cx| cx.notify()),
             }
         }
         if &self.config == config
@@ -720,6 +839,18 @@ impl Instance {
                 );
                 state.set_auto_grow(config.min_rows as usize, config.max_rows as usize, cx);
             }),
+            State::SourceEditor(entity) => entity.update(cx, |state, cx| {
+                state.set_searchable(node.editor_searchable, cx);
+                configure(
+                    state,
+                    config,
+                    EditorPrivacy::Plain,
+                    None,
+                    self.route.clone(),
+                    window,
+                    cx,
+                );
+            }),
         }
         self.config = config.clone();
         self.privacy = privacy;
@@ -738,35 +869,268 @@ impl Instance {
         match &self.state {
             State::Input(entity) => snapshot(entity.read(cx), window, cx),
             State::Textarea(entity) => snapshot(entity.read(cx), window, cx),
+            State::SourceEditor(entity) => snapshot(entity.read(cx), window, cx),
         }
     }
-    #[cfg(all(test, feature = "native-image-tests"))]
+
+    pub(super) fn document_draft(&self, cx: &App) -> crate::editor_document_store::Draft {
+        let State::SourceEditor(entity) = &self.state else {
+            unreachable!("a retained document requires a source editor")
+        };
+        let state = entity.read(cx);
+        let (anchor, head) = state.bridge_selection();
+        crate::editor_document_store::Draft {
+            revision: state.bridge_revision(),
+            text: state.value().to_string().into(),
+            selection: EditorSelection {
+                anchor: anchor as i64,
+                head: head as i64,
+            },
+            composition: state.bridge_composition().map(|range| EditorSelection {
+                anchor: range.start as i64,
+                head: range.end as i64,
+            }),
+        }
+    }
+
+    pub(super) fn document_edit(
+        &self,
+        expected: i64,
+        edits: Vec<gpuio_protocol::editor_document::Edit>,
+        selection: EditorSelection,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), gpuio_protocol::editor_document::Error> {
+        use gpuio_protocol::editor_document::Error;
+        self.update_document_at(expected, cx, |state, cx| {
+            if self.config.read_only || self.document_disabled() {
+                return Err(Error::NotEditable);
+            }
+            let edit = document_edit::prepare(&state.value(), edits, &selection)?;
+            if edit.edits.is_empty() {
+                state.bridge_navigate_source(edit.selection, false, cx);
+            } else {
+                if state.bridge_revision() == i64::MAX {
+                    return Err(Error::RevisionExhausted);
+                }
+                assert!(state.bridge_edit_source(&edit.edits, edit.selection, window, cx));
+            }
+            Ok(())
+        })?;
+        self.publish_document_progress(window, cx);
+        self.publish_search(cx);
+        Ok(())
+    }
+
+    pub(super) fn document_navigate(
+        &self,
+        expected: i64,
+        navigation: gpuio_protocol::editor_document::Navigation,
+        selection: EditorSelection,
+        window: &Window,
+        cx: &mut App,
+    ) -> Result<(), gpuio_protocol::editor_document::Error> {
+        use gpuio_protocol::editor_document::{Error, Navigation};
+        self.update_document_at(expected, cx, |state, cx| {
+            if self.document_disabled() {
+                return Err(Error::NotEditable);
+            }
+            let reveal = navigation == Navigation::Reveal;
+            if reveal && !self.route.gate.borrow().allows(self.route.node) {
+                return Err(Error::ViewHidden);
+            }
+            let selection = document_edit::selection(&selection, &state.value())?;
+            state.bridge_navigate_source(selection, reveal, cx);
+            Ok(())
+        })?;
+        self.publish_document_progress(window, cx);
+        Ok(())
+    }
+
+    pub(super) fn document_set_highlights(
+        &self,
+        expected: i64,
+        layer: gpuio_protocol::editor_document::HighlightLayer,
+        spans: Vec<gpuio_protocol::editor_document::HighlightSpan>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), gpuio_protocol::editor_document::Error> {
+        use gpuio_protocol::editor_document::{Error, HighlightLayer, MAX_HIGHLIGHT_SPANS};
+        const _: () = assert!(MAX_HIGHLIGHT_SPANS == gpui_base::input::MAX_SOURCE_HIGHLIGHT_SPANS);
+
+        self.update_document_at(expected, cx, |state, _| {
+            if spans.len() > MAX_HIGHLIGHT_SPANS {
+                return Err(Error::LimitExceeded);
+            }
+            let layer = match layer {
+                HighlightLayer::Lexical => SourceHighlightLayer::Lexical,
+                HighlightLayer::Semantic => SourceHighlightLayer::Semantic,
+            };
+            let compact = |value| u32::try_from(value).map_err(|_| Error::InvalidRange);
+            let spans = spans
+                .into_iter()
+                .map(|span| {
+                    Ok(SourceHighlightSpan {
+                        start: compact(span.start)?,
+                        end: compact(span.end)?,
+                        foreground: compact(span.foreground)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            state
+                .set_source_highlights(layer, spans)
+                .map_err(|error| match error {
+                    SourceHighlightError::InvalidRange => Error::InvalidRange,
+                    SourceHighlightError::LimitExceeded => Error::LimitExceeded,
+                })
+        })?;
+        // A repaint need not notify the source or search observers.
+        window.refresh();
+        Ok(())
+    }
+
+    fn document_disabled(&self) -> bool {
+        self.config.disabled || self.route.gate.borrow().disabled(self.route.node)
+    }
+
+    fn update_document_at(
+        &self,
+        expected: i64,
+        cx: &mut App,
+        update: impl FnOnce(
+            &mut EditorState,
+            &mut Context<EditorState>,
+        ) -> Result<(), gpuio_protocol::editor_document::Error>,
+    ) -> Result<(), gpuio_protocol::editor_document::Error> {
+        use gpuio_protocol::editor_document::Error;
+        let State::SourceEditor(entity) = &self.state else {
+            return Err(Error::StaleView);
+        };
+        if self.document.is_none() {
+            return Err(Error::StaleView);
+        }
+        entity.update(cx, |state, cx| {
+            if state.bridge_composition().is_some() {
+                return Err(Error::Composing);
+            }
+            if state.bridge_revision() != expected {
+                return Err(Error::StaleRevision);
+            }
+            update(state, cx)
+        })
+    }
+
+    fn publish_document_progress(&self, window: &Window, cx: &App) {
+        let State::SourceEditor(entity) = &self.state else {
+            unreachable!("a retained document requires a source editor")
+        };
+        self.route.publish_changed(entity.read(cx), window, cx);
+    }
+
+    pub(super) fn retire_document(&self, cx: &App) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let State::SourceEditor(entity) = &self.state else {
+            unreachable!("a retained document requires a source editor")
+        };
+        let (revision, text, (anchor, head)) = entity.read(cx).bridge_committed_draft();
+        let committed = crate::editor_document_store::Draft {
+            revision,
+            text: text.into(),
+            selection: EditorSelection {
+                anchor: anchor as i64,
+                head: head as i64,
+            },
+            composition: None,
+        };
+        let progress = self
+            .route
+            .session
+            .borrow_mut()
+            .editor_documents
+            .detach(
+                document,
+                gpuio_protocol::editor_document::Attachment {
+                    window: self.route.window,
+                    node: self.route.node,
+                },
+                committed,
+            )
+            .expect("the mounted editor owns its exact attachment");
+        self.route.transport.editor_document_change(progress);
+    }
+
+    pub(super) fn reload_document(
+        &self,
+        draft: &crate::editor_document_store::Draft,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let State::SourceEditor(entity) = &self.state else {
+            unreachable!("a retained document requires a source editor")
+        };
+        entity.update(cx, |state, cx| {
+            state.bridge_reload(draft.text.to_string().into(), draft.revision, window, cx);
+        });
+        self.publish_document_progress(window, cx);
+        self.publish_search(cx);
+    }
+    #[cfg(feature = "native-tests")]
     pub(super) fn mark_test_text(&self, text: &str, window: &mut Window, cx: &mut App) {
+        fn mark<M: InputModeKind>(
+            entity: &Entity<InputBaseState<M>>,
+            text: &str,
+            window: &mut Window,
+            cx: &mut App,
+        ) {
+            entity.update(cx, |state, cx| {
+                state.replace_and_mark_text_in_range(
+                    None,
+                    text,
+                    Some(0..text.encode_utf16().count()),
+                    window,
+                    cx,
+                );
+            });
+        }
         match &self.state {
-            State::Input(entity) => entity.update(cx, |state, cx| {
-                state.replace_and_mark_text_in_range(
-                    None,
-                    text,
-                    Some(0..text.encode_utf16().count()),
-                    window,
-                    cx,
-                );
-            }),
-            State::Textarea(entity) => entity.update(cx, |state, cx| {
-                state.replace_and_mark_text_in_range(
-                    None,
-                    text,
-                    Some(0..text.encode_utf16().count()),
-                    window,
-                    cx,
-                );
-            }),
+            State::Input(entity) => mark(entity, text, window, cx),
+            State::Textarea(entity) => mark(entity, text, window, cx),
+            State::SourceEditor(entity) => mark(entity, text, window, cx),
         }
     }
+    #[cfg(feature = "native-tests")]
+    pub(super) fn commit_test_source_text(&self, text: &str, window: &mut Window, cx: &mut App) {
+        let State::SourceEditor(entity) = &self.state else {
+            panic!("retained document tests require a source editor");
+        };
+        entity.update(cx, |state, cx| {
+            state.replace_text_in_range(None, text, window, cx);
+        });
+    }
+    #[cfg(feature = "native-tests")]
+    pub(super) fn unmark_test_source_text(&self, window: &mut Window, cx: &mut App) {
+        let State::SourceEditor(entity) = &self.state else {
+            panic!("retained document tests require a source editor");
+        };
+        entity.update(cx, |state, cx| {
+            state.unmark_text(window, cx);
+        });
+    }
+    #[cfg(all(target_os = "macos", feature = "native-image-tests"))]
+    pub(super) fn test_source_entity(&self) -> &Entity<EditorState> {
+        let State::SourceEditor(entity) = &self.state else {
+            panic!("retained document tests require a source editor");
+        };
+        entity
+    }
+
     pub(super) fn is_composing(&self, cx: &App) -> bool {
         match &self.state {
             State::Input(entity) => entity.read(cx).bridge_composition().is_some(),
             State::Textarea(entity) => entity.read(cx).bridge_composition().is_some(),
+            State::SourceEditor(entity) => entity.read(cx).bridge_composition().is_some(),
         }
     }
     #[cfg(feature = "native-tests")]
@@ -774,6 +1138,7 @@ impl Instance {
         match &self.state {
             State::Input(entity) => entity.read(cx).scroll_offset(),
             State::Textarea(entity) => entity.read(cx).scroll_offset(),
+            State::SourceEditor(entity) => entity.read(cx).scroll_offset(),
         }
     }
     pub(super) fn content_hint(&self) -> Option<gpuio_protocol::input_content_hint::Hint> {
@@ -829,12 +1194,16 @@ impl Instance {
         match &self.state {
             State::Input(entity) => available(entity.read(cx), action, self.config.read_only),
             State::Textarea(entity) => available(entity.read(cx), action, self.config.read_only),
+            State::SourceEditor(entity) => {
+                available(entity.read(cx), action, self.config.read_only)
+            }
         }
     }
     pub(super) fn focus_handle(&self, cx: &App) -> FocusHandle {
         match &self.state {
             State::Input(entity) => entity.read(cx).focus_handle(cx),
             State::Textarea(entity) => entity.read(cx).focus_handle(cx),
+            State::SourceEditor(entity) => entity.read(cx).focus_handle(cx),
         }
     }
     pub(super) fn combobox(
@@ -849,6 +1218,7 @@ impl Instance {
         match &self.state {
             State::Input(entity) => entity.clone().into_any_element(),
             State::Textarea(entity) => entity.clone().into_any_element(),
+            State::SourceEditor(entity) => entity.clone().into_any_element(),
         }
     }
     pub(super) fn command(
@@ -867,6 +1237,9 @@ impl Instance {
         {
             return EditorResult::Failed(EditorError::StaleEditor);
         }
+        if self.document.is_some() && matches!(command, EditorCommand::Replace(..)) {
+            return EditorResult::Failed(EditorError::NotEditable);
+        }
         if matches!(command, EditorCommand::Focus | EditorCommand::Submit)
             && (!self.route.gate.borrow().allows(self.route.node)
                 || (matches!(command, EditorCommand::Submit) && self.config.disabled))
@@ -884,6 +1257,9 @@ impl Instance {
                     entity.update(cx, |state, cx| viewport::command(state, command, cx))
                 }
                 State::Textarea(entity) => {
+                    entity.update(cx, |state, cx| viewport::command(state, command, cx))
+                }
+                State::SourceEditor(entity) => {
                     entity.update(cx, |state, cx| viewport::command(state, command, cx))
                 }
             };
@@ -913,6 +1289,16 @@ impl Instance {
                         cx,
                     )
                 }),
+                State::SourceEditor(entity) => entity.update(cx, |state, cx| {
+                    search::command(
+                        state,
+                        command,
+                        self.config.disabled,
+                        focus_allowed,
+                        window,
+                        cx,
+                    )
+                }),
                 State::Input(_) => EditorResult::Failed(EditorError::SearchUnavailable),
             };
             if let EditorResult::SearchReplaced(snapshot, _, count) = &result
@@ -921,9 +1307,7 @@ impl Instance {
                 self.route
                     .publish(snapshot.clone(), EditorEventKind::Changed);
             }
-            if let State::Textarea(entity) = &self.state {
-                self.route.publish_search(entity.read(cx));
-            }
+            self.publish_search(cx);
             return result;
         }
         let result = match &self.state {
@@ -931,6 +1315,9 @@ impl Instance {
                 entity.update(cx, |state, cx| apply(state, command, true, window, cx))
             }
             State::Textarea(entity) => {
+                entity.update(cx, |state, cx| apply(state, command, false, window, cx))
+            }
+            State::SourceEditor(entity) => {
                 entity.update(cx, |state, cx| apply(state, command, false, window, cx))
             }
         };

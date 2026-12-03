@@ -10,6 +10,10 @@ type pending =
   ; mutable submitted : bool
   }
 
+type rejected_placement =
+  | Native_candidate of Wire.Message.t
+  | Duplicate_view of Gpuio.Editor_document.Handle.t
+
 type t =
   { guard : Domain_guard.t
   ; driver : unit Bonsai.Effect.t Gpuio.View.t option Bonsai_driver.t
@@ -18,6 +22,7 @@ type t =
   ; reconciler : unit Bonsai.Effect.t R.t
   ; mutable theme : Gpuio.Theme.t
   ; mutable pending : pending option
+  ; mutable rejected_editor_placement : rejected_placement option
   ; mutable closed : bool
   ; mutable cycles : int
   }
@@ -57,6 +62,7 @@ let create
         window
   ; theme
   ; pending = None
+  ; rejected_editor_placement = None
   ; closed = false
   ; cycles = 0
   }
@@ -64,25 +70,57 @@ let create
 
 let check t = Domain_guard.check t.guard
 
-let capture t =
-  let open Or_error.Let_syntax in
-  let%map update =
-    R.prepare t.reconciler ~theme:t.theme (Bonsai_driver.result t.driver)
-  in
+type capture =
+  | Unchanged
+  | Awaiting_native
+  | Rejected_editor_placement
+
+let capture_update t update =
   match R.message update with
   | None ->
     R.accept t.reconciler update |> Or_error.ok_exn;
-    false
-  | Some (Wire.Message.Apply tx) ->
-    t.pending
-    <- Some
-         { update
-         ; revision = tx.revision
-         ; lifecycles = Bonsai_driver.Expert.snapshot_lifecycles t.driver
-         ; submitted = false
-         };
-    true
+    t.rejected_editor_placement <- None;
+    Unchanged
+  | Some (Wire.Message.Apply tx as message) ->
+    if
+      Option.exists t.rejected_editor_placement ~f:(function
+        | Native_candidate previous -> Wire.Message.equal previous message
+        | Duplicate_view _ -> false)
+    then Rejected_editor_placement
+    else (
+      t.rejected_editor_placement <- None;
+      t.pending
+      <- Some
+           { update
+           ; revision = tx.revision
+           ; lifecycles = Bonsai_driver.Expert.snapshot_lifecycles t.driver
+           ; submitted = false
+           };
+      Awaiting_native)
   | Some _ -> assert false
+;;
+
+let capture t ~on_duplicate_editor_document =
+  match
+    R.prepare_with_editor_admission
+      t.reconciler
+      ~theme:t.theme
+      (Bonsai_driver.result t.driver)
+  with
+  | Ok update -> Ok (capture_update t update)
+  | Error (Invalid_view error) -> Error error
+  | Error (Duplicate_editor_document document) ->
+    let already_reported =
+      match t.rejected_editor_placement with
+      | Some (Duplicate_view previous) ->
+        Gpuio.Editor_document.Handle.equal previous document
+      | Some (Native_candidate _) | None -> false
+    in
+    if not already_reported
+    then (
+      t.rejected_editor_placement <- Some (Duplicate_view document);
+      on_duplicate_editor_document document);
+    Ok Rejected_editor_placement
 ;;
 
 let advance_clock t ~now =
@@ -94,7 +132,7 @@ let advance_clock t ~now =
       ~to_:(Time_ns.max now (Bonsai.Time_source.now t.clock))
 ;;
 
-let cycle t ~now =
+let cycle ?(on_duplicate_editor_document = ignore) t ~now =
   check t;
   if t.closed
   then Or_error.error_string "window driver closed"
@@ -109,19 +147,19 @@ let cycle t ~now =
          activate/deactivate a newer graph that native code has never applied. *)
       Bonsai_driver.flush t.driver;
       let open Or_error.Let_syntax in
-      let%bind has_message = capture t in
-      if has_message
-      then Ok ()
-      else (
-        Bonsai_driver.trigger_lifecycles t.driver;
-        (* Lifecycle effects may inject actions even when there was no native diff.
+      let%bind result = capture t ~on_duplicate_editor_document in
+      (match result with
+       | Awaiting_native | Rejected_editor_placement -> Ok ()
+       | Unchanged ->
+         Bonsai_driver.trigger_lifecycles t.driver;
+         (* Lifecycle effects may inject actions even when there was no native diff.
        Flush once more now; further lifecycle turns belong to the next wakeup. *)
-        if t.closed
-        then Ok ()
-        else (
-          Bonsai_driver.flush t.driver;
-          let%map (_ : bool) = capture t in
-          ())))
+         if t.closed
+         then Ok ()
+         else (
+           Bonsai_driver.flush t.driver;
+           let%map (_ : capture) = capture t ~on_duplicate_editor_document in
+           ())))
 ;;
 
 let next_message t =
@@ -148,6 +186,11 @@ let acknowledge t ~revision =
   | Some _ | None -> Or_error.error_string "unexpected native acceptance"
 ;;
 
+let retained_editor_node t ~controller ~document =
+  check t;
+  R.retained_editor_node t.reconciler ~controller ~document
+;;
+
 let schedule t action =
   check t;
   if not t.closed then Bonsai_driver.schedule_event t.driver action
@@ -162,6 +205,25 @@ let retry_list_rows t ~revision notices =
     t.pending <- None;
     List.iter actions ~f:(schedule t)
   | Some _ | None -> Or_error.error_string "unexpected native list retention response"
+;;
+
+let reject_editor_placement t ~revision ~document =
+  check t;
+  let matches_document = function
+    | Wire.Op.Set_editor_document (_, owner) ->
+      Wire.Editor_document.Handle.equal owner document
+    | _ -> false
+  in
+  match t.pending with
+  | Some pending when pending.submitted && Int64.equal revision pending.revision ->
+    (match R.message pending.update with
+     | Some (Wire.Message.Apply transaction as message)
+       when List.exists transaction.operations ~f:matches_document ->
+       t.pending <- None;
+       t.rejected_editor_placement <- Some (Native_candidate message);
+       Ok ()
+     | Some _ | None -> Or_error.error_string "unexpected document in rejected placement")
+  | Some _ | None -> Or_error.error_string "unexpected native editor placement rejection"
 ;;
 
 let dispatch t event =
@@ -180,6 +242,7 @@ let close t =
   then (
     t.closed <- true;
     t.pending <- None;
+    t.rejected_editor_placement <- None;
     Exn.protect
       ~f:(fun () ->
         B.Expert.Var.set t.active false;

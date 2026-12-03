@@ -522,9 +522,8 @@ revision even for a raw client that keeps its handler through a busy/disabled
 cycle. An old press cannot become valid again merely because loading has ended.
 Busy actions consume activation instead of invoking an ancestor.
 
-The paired Op60 payload now includes the loading Boolean after disabled in the
-current **unpublished** epoch3. This extends no published wire version; both
-runtimes must be rebuilt together. Ready and busy independent fixtures differ
+Epoch 3 extended the paired Op60 payload with the loading Boolean after
+disabled. Both runtimes must be rebuilt together. Ready and busy independent fixtures differ
 only at that Boolean. Earlier macOS/consumer checkpoints above apply to the
 previous Link contract. Fresh physical and consumer runtime acceptance for this
 extension remains required; local TestPlatform evidence is recorded separately.

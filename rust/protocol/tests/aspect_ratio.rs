@@ -38,8 +38,8 @@ fn aspect_ratio_requires_a_matching_host() {
     assert_eq!(CAP_ASPECT_RATIO, 1_i64 << 50);
     assert_eq!(CAPABILITIES, i64::MAX);
     for (required, expected) in [
-        (CAP_ASPECT_RATIO, "0003fc0000000000000400"),
-        (CAPABILITIES, "0003fcffffffffffffff7f"),
+        (CAP_ASPECT_RATIO, "0007fc0000000000000400"),
+        (CAPABILITIES, "0007fcffffffffffffff7f"),
     ] {
         let hello = Message::Hello(VERSION, required);
         let mut bytes = vec![];

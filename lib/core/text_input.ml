@@ -7,6 +7,7 @@ module Mode = struct
   type t =
     | Single_line
     | Multiline
+    | Source_code
   [@@deriving equal, sexp_of]
 end
 
@@ -39,7 +40,7 @@ let validate_text ~mode text =
       when String.exists text ~f:(fun char ->
              Char.equal char '\n' || Char.equal char '\r') ->
       Or_error.error_string "single-line input cannot contain newlines"
-    | Single_line | Multiline -> Ok ())
+    | Single_line | Multiline | Source_code -> Ok ())
 ;;
 
 module Content_hint = Input_content_hint
@@ -77,7 +78,7 @@ module Config = struct
         ?(placeholder = "")
         ?(read_only = false)
         ?(disabled = false)
-        ?(submit_on_enter = true)
+        ?submit_on_enter
         ?(auto_focus = false)
         ?(min_rows = 1)
         ?max_rows
@@ -85,12 +86,15 @@ module Config = struct
         ~label
         ()
     =
+    let single_line = Mode.equal mode Single_line in
+    let source_code = Mode.equal mode Source_code in
+    let submit_on_enter = Option.value submit_on_enter ~default:(not source_code) in
     let max_rows =
       Option.value
         max_rows
         ~default:
           (match mode with
-           | Mode.Single_line -> 1
+           | Mode.Single_line | Source_code -> 1
            | Multiline -> 8)
     in
     if String.is_empty label || String.length label > 1024 || not (valid_utf8 label)
@@ -99,24 +103,30 @@ module Config = struct
     then
       Or_error.error_string
         "input placeholder must contain at most 4096 UTF-8 bytes without NUL"
-    else if Mode.equal mode Single_line && searchable
-    then Or_error.error_string "search requires multiline mode"
-    else if Mode.equal mode Single_line && Option.is_some layout
+    else if single_line && searchable
+    then Or_error.error_string "search requires multiline or source code mode"
+    else if (not (Mode.equal mode Multiline)) && Option.is_some layout
     then Or_error.error_string "text-area layout requires multiline mode"
-    else if Mode.equal mode Multiline && Option.is_some edit_filter
+    else if (not single_line) && Option.is_some edit_filter
     then Or_error.error_string "input edit filtering requires single-line mode"
-    else if Mode.equal mode Multiline && Option.is_some format
+    else if (not single_line) && Option.is_some format
     then Or_error.error_string "input formatting requires single-line mode"
-    else if Mode.equal mode Multiline && not (Privacy.equal privacy Plain)
+    else if (not single_line) && not (Privacy.equal privacy Plain)
     then Or_error.error_string "password input must be single-line"
+    else if
+      source_code && (clear_on_escape || submit_on_enter || Option.is_some content_hint)
+    then
+      Or_error.error_string "source editors do not support field actions or content hints"
     else if
       Option.exists content_hint ~f:Content_hint.Expert.is_password
       && Privacy.equal privacy Plain
     then Or_error.error_string "password content hint requires explicit password privacy"
     else if min_rows < 1 || max_rows < min_rows || max_rows > 256
     then Or_error.error_string "input rows must satisfy 1 <= min_rows <= max_rows <= 256"
-    else if Mode.equal mode Single_line && (min_rows <> 1 || max_rows <> 1)
+    else if single_line && (min_rows <> 1 || max_rows <> 1)
     then Or_error.error_string "single-line input requires one row"
+    else if source_code && (min_rows <> 1 || max_rows <> 1)
+    then Or_error.error_string "source editor size comes from its viewport"
     else
       Ok
         { mode
