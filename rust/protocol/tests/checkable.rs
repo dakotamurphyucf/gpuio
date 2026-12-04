@@ -199,8 +199,8 @@ fn capability_uses_the_last_positive_signed_bit_without_overflow() {
     assert_eq!(CAP_CHECKABLE_NAVIGATION, 1_i64 << 62);
     assert_eq!(CAPABILITIES, i64::MAX);
     for (mask, expected) in [
-        (CAP_CHECKABLE_NAVIGATION, "000afc0000000000000040"),
-        (CAPABILITIES, "000afcffffffffffffff7f"),
+        (CAP_CHECKABLE_NAVIGATION, "000bfc0000000000000040"),
+        (CAPABILITIES, "000bfcffffffffffffff7f"),
     ] {
         let message = Message::Hello(VERSION, mask);
         let bytes = fixture(&message, expected);

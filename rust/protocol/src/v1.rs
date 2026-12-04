@@ -9,8 +9,8 @@ pub use crate::toast::*;
 use crate::{HandlerId, NodeId, WindowId};
 use binprot::macros::BinProtWrite;
 
-// Exact epoch 10 adds typed row action presentation.
-pub const VERSION: i64 = 10;
+// Exact epoch 11 adds styled editor completion.
+pub const VERSION: i64 = 11;
 pub const CAP_TREE: i64 = 1;
 pub const CAP_NATIVE_STYLES: i64 = 2;
 pub const CAP_FRAME_EVENTS: i64 = 4;

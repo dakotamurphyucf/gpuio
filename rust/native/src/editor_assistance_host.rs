@@ -43,6 +43,7 @@ impl View {
                     ticket(generation, request),
                     candidates,
                     CompletionPlacement::Caret,
+                    None,
                     window,
                     cx,
                 )?;
@@ -52,6 +53,7 @@ impl View {
                     ticket(generation, request),
                     candidates,
                     CompletionPlacement::Caret,
+                    None,
                     window,
                     cx,
                 )?;
@@ -61,6 +63,28 @@ impl View {
                     ticket(generation, request),
                     candidates,
                     CompletionPlacement::CaretOrEditorStrip,
+                    None,
+                    window,
+                    cx,
+                )?;
+            }
+            Request::PresentStyledCompletion(
+                generation,
+                request,
+                placement,
+                appearance,
+                candidates,
+            ) => {
+                use gpuio_protocol::editor_completion::Placement;
+                let placement = match placement {
+                    Placement::Caret => CompletionPlacement::Caret,
+                    Placement::CaretOrEditorStrip => CompletionPlacement::CaretOrEditorStrip,
+                };
+                self.present_completion(
+                    ticket(generation, request),
+                    candidates,
+                    placement,
+                    Some(appearance),
                     window,
                     cx,
                 )?;

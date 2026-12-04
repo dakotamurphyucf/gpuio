@@ -1072,6 +1072,7 @@ impl Instance {
             Request::PresentCompletion(..)
             | Request::PresentDescribedCompletion(..)
             | Request::PresentCompletionWithEditorStrip(..)
+            | Request::PresentStyledCompletion(..)
             | Request::DismissCompletion(..)
             | Request::PresentInformation(..)
             | Request::DismissInformation(..) => {

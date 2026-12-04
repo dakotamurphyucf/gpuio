@@ -392,7 +392,7 @@ impl Decoder<'_> {
             1 => Request::Trigger,
             2 => Request::Await,
             3 => Request::CancelWait,
-            tag @ (4..=10 | 12 | 13) => {
+            tag @ (4..=10 | 12..=14) => {
                 let view_generation = self.int()?;
                 let request_id = self.int()?;
                 if view_generation <= 0 || request_id <= 0 {
@@ -443,6 +443,33 @@ impl Decoder<'_> {
                         request_id,
                         self.editor_completions(true)?,
                     ),
+                    14 => {
+                        use crate::editor_completion::{Appearance, Placement};
+                        let placement = match self.tag()? {
+                            0 => Placement::Caret,
+                            1 => Placement::CaretOrEditorStrip,
+                            _ => return Err(DecodeError::Malformed),
+                        };
+                        let appearance = Appearance {
+                            choice: self.choice_appearance()?,
+                            label: self.bounded_text(256)?,
+                            inset: self.float()?,
+                            max_height: self.float()?,
+                            heading_style: self.list(8, Self::style)?,
+                            detail_style: self.list(8, Self::style)?,
+                            heading_icon: self.option(Self::resource)?,
+                        };
+                        if !appearance.valid() {
+                            return Err(DecodeError::Malformed);
+                        }
+                        Request::PresentStyledCompletion(
+                            view_generation,
+                            request_id,
+                            placement,
+                            appearance,
+                            self.editor_completions(true)?,
+                        )
+                    }
                     _ => unreachable!(),
                 }
             }

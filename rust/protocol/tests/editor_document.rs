@@ -741,6 +741,86 @@ fn bounded_diagnostic_batch_and_exact_detail_match_ocaml() {
 }
 
 #[test]
+fn completion_appearance_has_paired_bounded_encoding() {
+    use gpuio_protocol::{
+        ResourceId,
+        editor_assistance::Request as Assistance,
+        editor_completion::{Appearance, Candidate, DescribedCandidate, Placement},
+        v1::{ChoiceAppearance, Field, Style},
+    };
+    let handle = Handle {
+        id: "doc".into(),
+        incarnation: 2,
+    };
+    let appearance = Appearance {
+        choice: ChoiceAppearance {
+            popup_width: 330.,
+            row_height: 26.,
+            max_visible_rows: 6,
+            empty_label: "None".into(),
+            ..Default::default()
+        },
+        label: "Completions".into(),
+        inset: 7.,
+        max_height: 180.,
+        heading_style: vec![],
+        detail_style: vec![],
+        heading_icon: ResourceId::from_parts(4, 7),
+    };
+    let candidate = DescribedCandidate {
+        candidate: Candidate {
+            label: "λ".into(),
+            edit: Edit {
+                start: 3,
+                end: 4,
+                replacement: "é".into(),
+            },
+            selection: EditorSelection { anchor: 5, head: 3 },
+        },
+        detail: Some("cap".into()),
+    };
+    let send = |appearance| {
+        Message::EditorDocument(
+            3,
+            Request::Assistance(
+                handle.clone(),
+                Assistance::PresentStyledCompletion(
+                    2,
+                    9,
+                    Placement::CaretOrEditorStrip,
+                    appearance,
+                    vec![candidate.clone()],
+                ),
+            ),
+        )
+    };
+    let valid = send(appearance.clone());
+    assert_eq!(bytes(&valid), b"\x18\x03\x0b\x03doc\x02\x0e\x02\x09\x01\x00\x00\x00\x00\x00\xa0t@\x00\x00\x00\x00\x00\x00:@\x06\x04None\x00\x00\x00\x0bCompletions\x00\x00\x00\x00\x00\x00\x1c@\x00\x00\x00\x00\x00\x80f@\x00\x00\x01\x04\x07\x01\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x01\x03cap");
+    assert_eq!(decode(&bytes(&valid)), Ok(valid));
+
+    for invalid in [
+        Appearance {
+            max_height: 68.,
+            ..appearance.clone()
+        },
+        Appearance {
+            label: "bad\ntitle".into(),
+            ..appearance.clone()
+        },
+        Appearance {
+            heading_style: vec![Style::Fields(vec![Field::FontSize(13.)])],
+            ..appearance.clone()
+        },
+        Appearance {
+            detail_style: vec![Style::State(1, vec![Field::FontSize(11.)])],
+            ..appearance.clone()
+        },
+    ] {
+        assert_eq!(decode(&bytes(&send(invalid))), Err(DecodeError::Malformed));
+    }
+}
+
+#[test]
 fn bounded_completion_and_its_exact_dismissal_match_ocaml() {
     use gpuio_protocol::{
         editor_assistance::Request as Assistance,

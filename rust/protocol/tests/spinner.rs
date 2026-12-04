@@ -180,7 +180,7 @@ fn atomic_spinner_operation_and_capability_match_ocaml() {
         .unwrap();
     assert_eq!(
         hello.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-        "000afc0000000000000004"
+        "000bfc0000000000000004"
     );
     assert_eq!(CAPABILITIES, i64::MAX);
 }

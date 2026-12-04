@@ -7,11 +7,11 @@ use super::{
 };
 use gpui::{
     AnyElement, App, Bounds, Context, Element, EntityId, GlobalElementId, InspectorElementId,
-    IntoElement, Keystroke, LayoutId, Pixels, Window, deferred, px,
+    IntoElement, Keystroke, LayoutId, Pixels, Window, canvas, deferred, div, prelude::*, px,
 };
 use gpuio_protocol::{
     NodeId,
-    editor_completion::DescribedCandidate,
+    editor_completion::{Appearance, DescribedCandidate},
     editor_document::Error,
     v1::{Align, ChoiceAppearance, ChoiceConfig, ChoiceItem, Placement},
 };
@@ -22,6 +22,38 @@ use std::{
 };
 
 const ROW_HEIGHT: Pixels = px(26.);
+const ICON_SIDE: f32 = 14.;
+
+struct Chrome {
+    layout: choice_popup::Layout,
+    heading_style: gpui::StyleRefinement,
+    detail_style: gpui::StyleRefinement,
+    icon: Option<crate::image_host::Handle>,
+}
+
+fn heading_icon(icon: crate::image_host::Handle) -> AnyElement {
+    div()
+        .size(px(ICON_SIDE))
+        .flex_shrink_0()
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, cx| {
+                    if let Ok(Some(pixels)) = crate::image_host::image_mask(&icon, window, cx) {
+                        let _ = window.paint_image_mask(
+                            bounds,
+                            pixels,
+                            0,
+                            gpui::TransformationMatrix::unit(),
+                            window.text_style().color,
+                        );
+                    }
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
+}
 
 /// A parent can move or clip the editor after render, before the deferred popup
 /// registers its hitboxes. Skip that frame until its new anchor has painted.
@@ -108,6 +140,16 @@ pub(super) struct Active {
     popup: Rc<RefCell<choice_popup::State>>,
     viewport: Cell<Bounds<Pixels>>,
     placement: CompletionPlacement,
+    appearance: Arc<ChoiceAppearance>,
+    chrome: Option<Chrome>,
+}
+
+impl Active {
+    fn layout(&self) -> choice_popup::Layout {
+        self.chrome
+            .as_ref()
+            .map_or(choice_popup::Layout::Choice, |chrome| chrome.layout)
+    }
 }
 
 #[cfg(all(test, feature = "native-image-tests"))]
@@ -137,6 +179,7 @@ impl View {
         ticket: Ticket,
         candidates: Vec<DescribedCandidate>,
         placement: CompletionPlacement,
+        appearance: Option<Appearance>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), Error> {
@@ -144,16 +187,73 @@ impl View {
         let described = candidates
             .iter()
             .any(|candidate| candidate.detail.is_some());
+        let (choice, label, chrome) = match appearance {
+            None => (
+                ChoiceAppearance {
+                    popup_width: if described { 330. } else { 272. },
+                    row_height: ROW_HEIGHT.into(),
+                    max_visible_rows: 6,
+                    ..Default::default()
+                },
+                "Completions".to_string(),
+                None,
+            ),
+            Some(appearance) => {
+                crate::appearance::validate(&appearance.choice)
+                    .map_err(|_| Error::NativeFailure)?;
+                if !appearance.valid() {
+                    return Err(Error::NativeFailure);
+                }
+                let layout = choice_popup::Layout::completion(&appearance);
+                if px(appearance.choice.popup_width as f32) < layout.minimum_popup_width(described)
+                {
+                    return Err(Error::ViewHidden);
+                }
+                let chrome = Chrome {
+                    layout,
+                    heading_style: crate::appearance::refinement(&appearance.heading_style, 0),
+                    detail_style: crate::appearance::refinement(&appearance.detail_style, 0),
+                    icon: None,
+                };
+                (
+                    appearance.choice,
+                    appearance.label,
+                    Some((chrome, appearance.heading_icon)),
+                )
+            }
+        };
+        let layout = chrome
+            .as_ref()
+            .map_or(choice_popup::Layout::Choice, |(chrome, _)| chrome.layout);
         let anchor = editor.completion_anchor(
             &ticket,
             Some(&candidates),
-            choice_popup::minimum_row_viewport(ROW_HEIGHT, described),
+            layout.minimum_row_viewport(px(choice.row_height as f32), described),
             placement,
             window,
             cx,
         )?;
+        let chrome = chrome.map(|(mut chrome, icon)| {
+            chrome.icon = icon.and_then(|id| {
+                let lease = self.session.borrow().acquire_image(id).ok()?;
+                if lease.source().format() != gpuio_protocol::asset::Format::Svg {
+                    return None;
+                }
+                let scale = window.scale_factor();
+                let density = crate::asset_svg::Density::new(scale).ok()?;
+                let side = (ICON_SIDE * scale).ceil() as u32;
+                let pixels = crate::asset_svg::RasterSize::new(side, side).ok()?;
+                let request = crate::asset_svg::Request {
+                    size: crate::asset_svg::Size::Exact(pixels),
+                    density,
+                    ..Default::default()
+                };
+                crate::image_host::request_svg(lease, request, window, cx).ok()
+            });
+            chrome
+        });
         let config = Arc::new(ChoiceConfig {
-            label: "Completions".to_string(),
+            label,
             items: candidates
                 .iter()
                 .enumerate()
@@ -183,6 +283,8 @@ impl View {
             popup: Rc::new(RefCell::new(popup)),
             viewport: Cell::new(anchor.viewport),
             placement,
+            appearance: Arc::new(choice),
+            chrome,
         });
         cx.notify();
         Ok(())
@@ -219,7 +321,10 @@ impl View {
             .completion_anchor(
                 ticket,
                 None,
-                choice_popup::minimum_row_viewport(ROW_HEIGHT, active.details.is_some()),
+                active.layout().minimum_row_viewport(
+                    px(active.appearance.row_height as f32),
+                    active.details.is_some(),
+                ),
                 active.placement,
                 window,
                 cx,
@@ -273,22 +378,17 @@ impl View {
                 view.accept_completion(&ticket, id, window, cx);
             });
         });
-        let appearance = Arc::new(ChoiceAppearance {
-            popup_width: if active.details.is_some() { 330. } else { 272. },
-            row_height: ROW_HEIGHT.into(),
-            max_visible_rows: 6,
-            ..Default::default()
-        });
+        let viewport = active.layout().fit_bounds(anchor.viewport);
         {
             let mut popup = active.popup.borrow_mut();
             popup.trigger.set(anchor.trigger);
-            popup.reconcile(&active.config, &appearance, true, anchor.viewport.size);
+            popup.reconcile(&active.config, &active.appearance, true, viewport.size);
         }
         active.viewport.set(anchor.viewport);
         let content = choice_popup::element_within(
             choice_popup::Render {
                 config: &active.config,
-                appearance,
+                appearance: active.appearance.clone(),
                 state: active.popup.clone(),
                 choose,
                 owner: cx.entity_id(),
@@ -299,9 +399,18 @@ impl View {
                 decoration: None,
                 details: active.details.clone(),
                 selected_style: None,
+                completion: active
+                    .chrome
+                    .as_ref()
+                    .map(|chrome| choice_popup::CompletionChrome {
+                        layout: chrome.layout,
+                        heading_style: chrome.heading_style.clone(),
+                        detail_style: chrome.detail_style.clone(),
+                        icon: chrome.icon.clone().map(heading_icon),
+                    }),
             },
             window,
-            anchor.viewport.size,
+            viewport.size,
         );
         let surface = popup::Surface {
             trigger: active.popup.borrow().trigger.clone(),
@@ -311,7 +420,7 @@ impl View {
                 ..Placement::default()
             },
             geometry: None,
-            fit_within: Some(anchor.viewport),
+            fit_within: Some(viewport),
             content: content.into_any_element(),
         }
         .into_any_element();

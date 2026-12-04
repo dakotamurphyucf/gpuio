@@ -352,6 +352,65 @@ module Completion = struct
       | Caret_or_editor_strip
   end
 
+  module Appearance = struct
+    type t =
+      { style : Wire.Assistance.Completion_appearance.t
+      ; heading_icon : Gpuio.Asset.Handle.t option
+      }
+
+    let create
+          ~choice
+          ~label
+          ~inset
+          ~max_height
+          ?(heading_style = Gpuio.Style.empty)
+          ?(detail_style = Gpuio.Style.empty)
+          ?heading_icon
+          ~theme
+          ()
+      =
+      let module Style = Gpuio.Style.Expert in
+      let open Or_error.Let_syntax in
+      let text_style style =
+        let%bind () =
+          Style.validate_scope
+            style
+            ~states:[ Base ]
+            ~properties:[ Foreground; Font_size; Font_family; Font_weight ]
+        in
+        Style.to_wire style ~theme
+      in
+      let%bind heading_style = text_style heading_style in
+      let%bind detail_style = text_style detail_style in
+      let%bind choice = Gpuio.Choice.Expert.appearance_to_wire choice ~theme in
+      let style : Wire.Assistance.Completion_appearance.t =
+        { choice
+        ; label
+        ; inset
+        ; max_height
+        ; heading_style
+        ; detail_style
+        ; heading_icon = None
+        }
+      in
+      if not (Wire.Assistance.Completion_appearance.valid style)
+      then Or_error.error_string "invalid editor completion appearance"
+      else if
+        Option.exists heading_icon ~f:(fun icon ->
+          not (Gpuio.Asset.Format.equal (Gpuio.Asset.Handle.format icon) Svg))
+      then Or_error.error_string "editor completion decorations require an SVG asset"
+      else Ok { style; heading_icon }
+    ;;
+
+    let to_wire t ~app =
+      let heading_icon =
+        Option.filter t.heading_icon ~f:(App.Expert.owns_asset app)
+        |> Option.map ~f:Gpuio.Asset.Expert.native_id
+      in
+      { t.style with heading_icon }
+    ;;
+  end
+
   let present_with_placement document ~(placement : Placement.t) ~if_current batch =
     Assistance.with_request document if_current ~f:(fun generation id ->
       let open Effect.Let_syntax in
@@ -370,6 +429,34 @@ module Completion = struct
           Present_completion_with_editor_strip (generation, id, candidates)
       in
       let%map result = Assistance.command document request in
+      Result.map result ~f:(fun () -> { Offer.owner = document; generation; id }))
+  ;;
+
+  let present_with_appearance
+        document
+        ~(placement : Placement.t)
+        ~appearance
+        ~if_current
+        batch
+    =
+    Assistance.with_request document if_current ~f:(fun generation id ->
+      let open Effect.Let_syntax in
+      let placement : Wire.Assistance.Completion_appearance.Placement.t =
+        match placement with
+        | Caret -> Caret
+        | Caret_or_editor_strip -> Caret_or_editor_strip
+      in
+      let candidates =
+        Option.value_or_thunk (Value.Expert.to_described_wire batch) ~default:(fun () ->
+          List.map (Value.Expert.to_wire batch) ~f:(fun candidate ->
+            ({ candidate; detail = None } : Value.Expert.Wire.Described.t)))
+      in
+      let appearance = Appearance.to_wire appearance ~app:document.app in
+      let%map result =
+        Assistance.command
+          document
+          (Present_styled_completion (generation, id, placement, appearance, candidates))
+      in
       Result.map result ~f:(fun () -> { Offer.owner = document; generation; id }))
   ;;
 

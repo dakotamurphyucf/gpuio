@@ -436,6 +436,77 @@ module Assistance = struct
     end
   end
 
+  module Completion_appearance = struct
+    module Placement = struct
+      type t =
+        | Caret
+        | Caret_or_editor_strip
+      [@@deriving bin_io, equal]
+    end
+
+    type t =
+      { choice : Choice_appearance_wire.t
+      ; label : string
+      ; inset : float
+      ; max_height : float
+      ; heading_style : Style_wire.Style.t list
+      ; detail_style : Style_wire.Style.t list
+      ; heading_icon : Resource_id.t option
+      }
+    [@@deriving bin_io, equal]
+
+    let text_field ~max_font : Style_wire.Field.t -> bool = function
+      | Foreground _ -> true
+      | Font_size size -> Float.(size >= 8. && size <= max_font)
+      | Font_family name -> Completion.valid_line name ~max_bytes:128
+      | Font_weight weight -> Int64.(weight >= 100L && weight <= 900L)
+      | _ -> false
+    ;;
+
+    let decoration_field : Style_wire.Field.t -> bool = function
+      | Background _
+      | Foreground _
+      | Opacity _
+      | Border_color _
+      | Shadows _
+      | Top_left_radius _
+      | Top_right_radius _
+      | Bottom_left_radius _
+      | Bottom_right_radius _
+      | Cursor _ -> true
+      | _ -> false
+    ;;
+
+    let style_fields ~states ~valid styles =
+      List.for_all styles ~f:(function
+        | Style_wire.Style.Fields fields -> List.for_all fields ~f:valid
+        | State (state, fields) ->
+          List.mem states state ~equal:Int64.equal && List.for_all fields ~f:valid
+        | _ -> false)
+    ;;
+
+    let valid t =
+      let row_font = Float.min 18. (t.choice.row_height -. 4.) in
+      let text_style ~max_font styles =
+        List.length styles <= 8
+        && style_fields ~states:[] ~valid:(text_field ~max_font) styles
+      in
+      Completion.valid_line t.label ~max_bytes:256
+      && Float.(is_finite t.inset && t.inset >= 0. && t.inset <= 24.)
+      && Float.(is_finite t.max_height && t.max_height <= 1024.)
+      && Float.(t.choice.row_height >= 16. && t.choice.row_height <= 128.)
+      && Float.(t.max_height >= 29. + (2. * t.inset) + t.choice.row_height)
+      && style_fields ~states:[ 2L ] ~valid:decoration_field t.choice.popup_style
+      && style_fields
+           ~states:[ 1L; 2L; 3L; 6L; 7L ]
+           ~valid:(fun field ->
+             decoration_field field || text_field ~max_font:row_font field)
+           t.choice.option_style
+      && text_style ~max_font:12. t.heading_style
+      && text_style ~max_font:row_font t.detail_style
+    ;;
+  end
+
   module Information = struct
     let max_hover_bytes = 4_096
     let max_styled_hover_bytes = 8_192
@@ -576,6 +647,12 @@ module Assistance = struct
       | Present_described_completion of int64 * int64 * Completion.Described.t list
       | Present_completion_with_editor_strip of
           int64 * int64 * Completion.Described.t list
+      | Present_styled_completion of
+          int64
+          * int64
+          * Completion_appearance.Placement.t
+          * Completion_appearance.t
+          * Completion.Described.t list
     [@@deriving bin_io, equal]
 
     let valid = function
@@ -594,6 +671,11 @@ module Assistance = struct
       | Present_described_completion (view_generation, request_id, candidates)
       | Present_completion_with_editor_strip (view_generation, request_id, candidates) ->
         Int64.(view_generation > 0L && request_id > 0L)
+        && Completion.Described.valid_batch candidates
+      | Present_styled_completion (view_generation, request_id, _, appearance, candidates)
+        ->
+        Int64.(view_generation > 0L && request_id > 0L)
+        && Completion_appearance.valid appearance
         && Completion.Described.valid_batch candidates
       | Present_information (view_generation, request_id, range, content) ->
         Int64.(view_generation > 0L && request_id > 0L)

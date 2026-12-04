@@ -38,7 +38,7 @@ let%expect_test "opacity factor is negotiated with the paired native host" =
     print_endline "");
   [%expect
     {|
-    000afc0000000000000800
-    000afcffffffffffffff7f
+    000bfc0000000000000800
+    000bfcffffffffffffff7f
     |}]
 ;;

@@ -341,6 +341,16 @@ when the caret has scrolled out of view. The viewport must still come from a
 current paint and fit a full candidate row. Presenting the list does not scroll
 the source or move the caret.
 
+For an application-styled list, create a `Completion.Appearance` from a
+`Choice.Appearance` and use `Completion.present_with_appearance`. The heading
+names the list to assistive technologies. Option highlight uses the choice's
+`Focused` appearance. An optional registered SVG decorates the heading
+without adding a focus stop. The editor keeps the full row description
+available to assistive technologies when the visual detail needs ellipsis.
+The bounded inset and maximum height participate in the same complete-row
+fit check on both placement paths. Existing completion entry points keep
+their appearance.
+
 Up and Down move the list highlight. Plain Tab and Return accept its current
 eligible row. Escape dismisses. A pointer can accept a row while focus stays in
 the editor. Modified Tab follows the native editor routing.

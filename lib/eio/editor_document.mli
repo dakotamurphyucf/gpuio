@@ -217,6 +217,33 @@ module Completion : sig
       | Caret_or_editor_strip
   end
 
+  module Appearance : sig
+    type t
+
+    (** Styled editor menu appearance. The heading names the accessible list.
+        A decorative SVG occupies a 14 logical pixel slot while available in
+        this app; a released or foreign registration leaves the title readable.
+        [inset] is in 0..24 logical pixels. [max_height] includes the inset,
+        border, heading and at least one row, up to 1024 logical pixels. The
+        supplied choice row height is in 16..128 logical pixels. The popup
+        uses the choice's decoration properties. Options can also style their
+        single-line text, with no line height or placement overrides. Heading
+        and detail styles accept base foreground and font properties. Font
+        size is 8..12 for the heading and 8..min(18, row height - 4) for
+        option and detail text. *)
+    val create
+      :  choice:Gpuio.Choice.Appearance.t
+      -> label:string
+      -> inset:float
+      -> max_height:float
+      -> ?heading_style:Gpuio.Style.t
+      -> ?detail_style:Gpuio.Style.t
+      -> ?heading_icon:Gpuio.Asset.Handle.t
+      -> theme:Gpuio.Theme.t
+      -> unit
+      -> t Or_error.t
+  end
+
   (** Consumes the exact request and presents a bounded list at the painted
       caret inside the editor's visible text viewport. Requires a focused,
       visible, editable source editor with no marked text. An unavailable caret
@@ -240,6 +267,17 @@ module Completion : sig
   val present_with_placement
     :  document
     -> placement:Placement.t
+    -> if_current:Assistance.Request.t
+    -> Value.Batch.t
+    -> (Offer.t, Error.t) Result.t Bonsai.Effect.t
+
+  (** Like [present_with_placement], using the supplied visual treatment.
+      The editor retains focus and the active option's full detail is exposed
+      to accessibility clients even when visually shortened. *)
+  val present_with_appearance
+    :  document
+    -> placement:Placement.t
+    -> appearance:Appearance.t
     -> if_current:Assistance.Request.t
     -> Value.Batch.t
     -> (Offer.t, Error.t) Result.t Bonsai.Effect.t

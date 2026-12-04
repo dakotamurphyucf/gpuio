@@ -297,6 +297,13 @@ module Expert = struct
     phys_equal t window.app
   ;;
 
+  let owns_asset t handle =
+    check t;
+    Gpuio.Asset.Expert.belongs_to
+      handle
+      ~owner:(Asset_registry.Expert.owner t.asset_registry)
+  ;;
+
   let request_editor_document t request ~complete =
     check t;
     let fail error =

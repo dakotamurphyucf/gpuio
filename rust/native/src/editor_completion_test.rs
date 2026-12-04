@@ -248,6 +248,109 @@ fn fully_painted_row(row: crate::host::choice_popup::OptionProbe) -> gpui::Bound
 }
 
 #[test]
+fn styled_completion_keeps_a_full_clickable_row_in_a_small_editor() {
+    use gpuio_protocol::{
+        ResourceId,
+        editor_completion::{Appearance, Placement},
+    };
+
+    let mut f = Fixture::new("λ c");
+    let narrow_editor = |width, height| {
+        vec![
+            Style::Width(Length::Px(width)),
+            Style::Height(Length::Px(height)),
+            Style::Shrink(0.),
+        ]
+    };
+    let appearance = Appearance {
+        choice: ChoiceAppearance {
+            popup_width: 330.,
+            row_height: 26.,
+            max_visible_rows: 6,
+            option_style: vec![Style::State(
+                1,
+                vec![Field::Foreground(Color::Rgba(0x86ddc8ff))],
+            )],
+            ..Default::default()
+        },
+        label: "Choices".into(),
+        inset: 7.,
+        max_height: 180.,
+        heading_style: vec![Style::Fields(vec![Field::FontSize(11.)])],
+        detail_style: vec![],
+        heading_icon: ResourceId::from_parts(1, 99),
+    };
+    let present = |f: &mut Fixture, at: wire::Observation| {
+        let rows = (0..8)
+            .map(|i| DescribedCandidate {
+                candidate: candidate(&format!("value_{i}"), (10, 10)),
+                detail: Some("Captured declaration with a longer type signature".into()),
+            })
+            .collect();
+        f.assistance(wire::Request::PresentStyledCompletion(
+            at.view_generation,
+            at.request_id,
+            Placement::CaretOrEditorStrip,
+            appearance.clone(),
+            rows,
+        ))
+    };
+
+    f.apply(vec![Op::SetStyle(f.node, narrow_editor(235., 108.))]);
+    f.activate();
+    f.edit(|state, _, cx| assert!(state.bridge_select(4, 4, cx)));
+    f.paint();
+    assert_eq!(
+        f.assistance(wire::Request::Configure(wire::Mode::Enabled(Some(7)))),
+        Ok(ACK)
+    );
+    let before = f.state();
+    let at = f.observe_completion();
+    assert_eq!(present(&mut f, at), Ok(ACK));
+    f.paint();
+    for _ in 0..7 {
+        f.keys("down");
+    }
+    let bounds = f.cx.update(|_, cx| {
+        let view = f.view.read(cx);
+        let (id, row) = view
+            .completion
+            .as_ref()
+            .unwrap()
+            .painted_active_row()
+            .unwrap();
+        assert_eq!(id, "7");
+        assert_eq!(row.color, gpui::Hsla::from(gpui::rgba(0x86ddc8ff)));
+        let row = fully_painted_row(row);
+        let viewport = view.editors[&f.node].input_bounds(cx);
+        assert!(row.is_contained_within(&viewport));
+        assert!(row.left() >= viewport.left() + px(12.));
+        assert!(row.right() <= viewport.right() - px(12.));
+        row
+    });
+    f.cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    f.paint();
+    assert!(!f.completion_open());
+    assert_eq!(f.state().0, "λ value_7");
+    assert_eq!(f.state().1, (10, 10));
+    f.edit(|editor, window, cx| assert!(editor.focus_handle(cx).is_focused(window)));
+    f.keys(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    assert_eq!(f.state().0, before.0);
+    assert_eq!(f.state().1, before.1);
+
+    f.apply(vec![Op::SetStyle(f.node, narrow_editor(90., 70.))]);
+    f.paint();
+    let at = f.observe_completion();
+    assert_eq!(present(&mut f, at), Err(document::Error::ViewHidden));
+    assert!(!f.completion_open());
+    assert_eq!(f.state().0, before.0);
+}
+
+#[test]
 fn path_completion_in_a_split_editor_keeps_full_rows_clickable() {
     let source = "(* é 😀 *)\r\nlet origin = \"src/helpe\"\r\n";
     let start = source.find("src/helpe").unwrap();

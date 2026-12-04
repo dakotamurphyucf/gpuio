@@ -108,8 +108,8 @@ let%expect_test "rich fallback capability is independently encoded" =
     |> List.map ~f:(fun c -> sprintf "%02x" (Char.to_int c))
     |> String.concat
   in
-  assert (String.equal (encode 72057594037927936L) "000afc0000000000000001");
-  assert (String.equal (encode W.capabilities) "000afcffffffffffffff7f");
+  assert (String.equal (encode 72057594037927936L) "000bfc0000000000000001");
+  assert (String.equal (encode W.capabilities) "000bfcffffffffffffff7f");
   print_endline "bit 56; full mask 2^57-1; existing operation tags unchanged";
   [%expect {| bit 56; full mask 2^57-1; existing operation tags unchanged |}]
 ;;

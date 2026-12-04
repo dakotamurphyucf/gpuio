@@ -442,6 +442,37 @@ let%expect_test "bounded completion and its exact dismissal match the native bri
       (Bridge.Message.encode
          (Editor_document
             (3L, Assistance (document, Present_completion_with_editor_strip (2L, 9L, []))))));
+  let appearance : Bridge.Editor_document.Assistance.Completion_appearance.t =
+    { choice =
+        { popup_width = 330.
+        ; row_height = 26.
+        ; max_visible_rows = 6L
+        ; empty_label = "None"
+        ; popup_style = []
+        ; option_style = []
+        ; empty_style = []
+        }
+    ; label = "Completions"
+    ; inset = 7.
+    ; max_height = 180.
+    ; heading_style = []
+    ; detail_style = []
+    ; heading_icon = Some (Gpuio_protocol.Resource_id.create ~slot:4L ~generation:7L |> ok)
+    }
+  in
+  let styled appearance =
+    Present_styled_completion
+      (2L, 9L, Caret_or_editor_strip, appearance, List.take described_payload 1)
+  in
+  assert (
+    String.equal
+      (send (styled appearance))
+      "\x18\x03\x0b\x03doc\x02\x0e\x02\x09\x01\x00\x00\x00\x00\x00\xa0t@\x00\x00\x00\x00\x00\x00:@\x06\x04None\x00\x00\x00\x0bCompletions\x00\x00\x00\x00\x00\x00\x1c@\x00\x00\x00\x00\x00\x80f@\x00\x00\x01\x04\x07\x01\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x01\x03cap");
+  assert (
+    Result.is_error
+      (Bridge.Message.encode
+         (Editor_document
+            (3L, Assistance (document, styled { appearance with max_height = 68. })))));
   assert (
     String.equal
       (send (Dismiss_completion (2L, 9L)))

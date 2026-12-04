@@ -246,6 +246,7 @@ pub(super) fn element<T: 'static>(
                     decoration,
                     details: None,
                     selected_style,
+                    completion: None,
                 },
                 window,
             );

@@ -33,8 +33,8 @@ fn border_patterns_have_a_distinct_required_capability() {
     assert_eq!(CAP_BORDER_STYLES, 1_i64 << 49);
     assert_eq!(CAPABILITIES, i64::MAX);
     for (required, expected) in [
-        (CAP_BORDER_STYLES, "000afc0000000000000200"),
-        (CAPABILITIES, "000afcffffffffffffff7f"),
+        (CAP_BORDER_STYLES, "000bfc0000000000000200"),
+        (CAPABILITIES, "000bfcffffffffffffff7f"),
     ] {
         let hello = Message::Hello(VERSION, required);
         let mut bytes = vec![];

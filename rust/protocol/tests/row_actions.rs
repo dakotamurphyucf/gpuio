@@ -2,12 +2,11 @@ use binprot::BinProtWrite;
 use gpuio_protocol::{
     NodeId, WindowId, decode,
     row_actions::{Reveal, Role},
-    v1::{Message, Op, Transaction, VERSION},
+    v1::{Message, Op, Transaction},
 };
 
 #[test]
 fn row_action_roles_have_paired_exact_encoding() {
-    assert_eq!(VERSION, 10);
     for (role, hex) in [
         (Some(Role::Row(Reveal::Always)), "030001000101820102010000"),
         (

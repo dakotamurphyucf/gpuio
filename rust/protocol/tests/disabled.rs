@@ -6,8 +6,8 @@ fn disabled_subtree_negotiation_has_independently_specified_bytes() {
     assert_eq!(CAP_DISABLED_SUBTREES, 1_i64 << 54);
     assert_eq!(CAPABILITIES, i64::MAX);
     for (required, expected) in [
-        (CAP_DISABLED_SUBTREES, "000afc0000000000004000"),
-        (CAPABILITIES, "000afcffffffffffffff7f"),
+        (CAP_DISABLED_SUBTREES, "000bfc0000000000004000"),
+        (CAPABILITIES, "000bfcffffffffffffff7f"),
     ] {
         let mut bytes = vec![];
         let message = Message::Hello(VERSION, required);
