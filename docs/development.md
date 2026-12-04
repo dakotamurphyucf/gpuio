@@ -184,6 +184,16 @@ failure does not hide later independent scenarios. Other multi-command families
 retain their existing fail-fast behavior. Inspect all
 failed steps and their uploaded logs before fixing the next batch of CI issues.
 
+To follow a running workflow, copy its numeric run ID from the Actions URL and run:
+
+```sh
+python3 scripts/watch_ci_failure.py RUN_ID --repo dakotamurphyucf/gpuio
+```
+
+The watcher checks GitHub every 20 seconds. When a step fails, it prints the
+job and step link and exits with status 1. The workflow continues collecting
+results from independent checks. Status 0 means the entire run succeeded.
+
 ### Focused macOS popup and chart diagnosis
 
 Foundation's manual dispatch accepts `mode=popup-chart` for the native AppKit
