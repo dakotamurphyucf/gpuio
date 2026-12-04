@@ -121,6 +121,12 @@ must be UTF-8 boundaries outside a CRLF pair. Native shaping determines how
 a glyph cluster is painted.
 
 `Highlight.Spans.create` sorts up to 4,096 disjoint spans within one layer.
+If the lexical layer is already available when opening the source, pass it as
+`~initial_lexical` to `Gpuio_eio.Editor_document.open_document`. Native validates
+it against the supplied text before admitting the document. Its first editor
+attachment applies the layer before painting. A reload before attachment
+discards the initial layer.
+
 Pass the complete layer to `Gpuio_eio.Editor_document.set_highlights` using
 the same snapshot as `~if_current`. Submit `Highlight.Spans.empty` to clear
 that layer. Semantic foreground wins where it overlaps lexical foreground.
@@ -134,13 +140,15 @@ layer preserves the other. A source revision advance, including IME input,
 undo, redo, or same-text reload, retires both layers. Active composition
 rejects new spans. Selection, save acknowledgement, and hiding a retained
 attachment preserve spans. A remounted editor has a new lease and starts
-with no spans. Resnapshot before applying results to it. A hidden retained,
-read-only, or disabled editor can accept presentation updates.
+with the retained lexical layer of its exact committed revision. Semantic
+spans and any lexical layer invalidated by composition are dropped. Resnapshot
+before applying results to the new attachment. A hidden retained, read-only,
+or disabled editor can accept presentation updates.
 
-Only the attached view holds foreground spans. At full capacity each layer
-holds 48 KiB of native span data inside the mounted editor budget. The
-request carries no source text and respects the bridge envelope. Revision
-notifications and detached drafts carry no highlighting payload.
+At full capacity each layer holds 48 KiB of native span data. The semantic
+layer uses the mounted editor budget. The lexical layer transfers with the
+exact committed draft and uses the retained-document reservation when detached.
+The layer-update request and revision notifications carry no source text.
 
 ## Save and reload
 
@@ -174,6 +182,7 @@ counters, attached window/node generations and source selections.
 | Encoded value | Maximum bytes |
 | --- | ---: |
 | Open request | 262,669 |
+| Open request with lexical spans | 324,112 |
 | Reload request | 262,696 |
 | Attached snapshot response | 262,755 |
 | Save preparation response | 262,705 |
@@ -182,9 +191,10 @@ The 1,048,576-byte bridge envelope accommodates each value with room for
 correlation and batch metadata. Each request or response carries at most one
 full source. Existing live-editor limits include 2 MiB of history, an 8 MiB
 reservation per mounted editor, 64 MiB per window and 256 MiB per session.
-The retained registry reserves a further 1 MiB per open document
+The retained registry reserves a further 1 MiB plus 48 KiB per open document
 within the shared session budget, up to 32 open documents. This covers the
-detached draft, persisted checkpoint, pending capture and transfer scratch.
+detached draft and lexical layer, persisted checkpoint, pending capture and
+transfer scratch.
 
 The native document registry and public view API are exercised by the source
 editor example's `--retained-document-self-test`. The native harness's

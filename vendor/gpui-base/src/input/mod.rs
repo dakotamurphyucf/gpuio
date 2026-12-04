@@ -119,6 +119,7 @@ pub use search::{SearchMatcher, SearchSession};
 pub use source_diagnostics::SourceDiagnosticSpan;
 pub use source_highlights::{
     MAX_SOURCE_HIGHLIGHT_SPANS, SourceHighlightError, SourceHighlightLayer, SourceHighlightSpan,
+    validate_initial_source_highlights,
 };
 pub use state::*;
 pub use textarea::{Textarea, TextareaState};

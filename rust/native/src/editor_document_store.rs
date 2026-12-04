@@ -1,4 +1,8 @@
 //! Native session metadata and detached drafts for bound source editors.
+use gpui_base::input::{
+    MAX_SOURCE_HIGHLIGHT_SPANS, SourceHighlightError, SourceHighlightSpan,
+    validate_initial_source_highlights,
+};
 use gpuio_protocol::{
     editor_document::*,
     v1::{EditorSelection, MAX_TEXT_BYTES},
@@ -9,7 +13,10 @@ use std::{
 };
 
 pub(crate) const MAX_OPEN: usize = 32;
-pub(crate) const RESERVED_BYTES: usize = 4 * MAX_TEXT_BYTES;
+// Reserve the detached lexical layer up front so removing its mounted view
+// cannot enlarge the session's reservation during a validated tree update.
+pub(crate) const RESERVED_BYTES: usize =
+    4 * MAX_TEXT_BYTES + MAX_HIGHLIGHT_SPANS * std::mem::size_of::<SourceHighlightSpan>();
 const RETAINED_INTERVALS: usize = 32;
 pub(crate) type ChangeResponse = (i64, Response);
 
@@ -60,6 +67,7 @@ pub(crate) struct Draft {
     pub text: Arc<str>,
     pub selection: EditorSelection,
     pub composition: Option<EditorSelection>,
+    pub lexical: Vec<SourceHighlightSpan>,
 }
 
 impl Draft {
@@ -69,6 +77,7 @@ impl Draft {
             text,
             selection: EditorSelection { anchor: 0, head: 0 },
             composition: None,
+            lexical: Vec::new(),
         }
     }
 }
@@ -195,6 +204,9 @@ impl Store {
             Request::Open(id, text, backing) => {
                 Response::Opened(self.open(id, text, backing, available)?)
             }
+            Request::OpenWithLexical(id, text, backing, spans) => {
+                Response::Opened(self.open_with_lexical(id, text, backing, available, spans)?)
+            }
             Request::Read(handle) => Response::Snapshot(self.read(&handle, live)?),
             Request::PrepareSave(handle) => {
                 Response::SavePrepared(self.prepare_save(&handle, live)?)
@@ -235,6 +247,17 @@ impl Store {
         backing: Backing,
         session_available_bytes: usize,
     ) -> Result<Handle, Error> {
+        self.open_with_lexical(id, text, backing, session_available_bytes, Vec::new())
+    }
+
+    fn open_with_lexical(
+        &mut self,
+        id: String,
+        text: String,
+        backing: Backing,
+        session_available_bytes: usize,
+        spans: Vec<HighlightSpan>,
+    ) -> Result<Handle, Error> {
         validate_identity(&id)?;
         validate_source(&text)?;
         if let Backing::Version(version) = &backing {
@@ -246,6 +269,8 @@ impl Store {
         if self.documents.len() >= MAX_OPEN || session_available_bytes < RESERVED_BYTES {
             return Err(Error::LimitExceeded);
         }
+        let lexical = compact_highlights(spans)?;
+        validate_initial_source_highlights(&text, &lexical).map_err(highlight_error)?;
         let incarnation = self
             .last_incarnation
             .checked_add(1)
@@ -260,7 +285,10 @@ impl Store {
         };
         let document = Document {
             incarnation,
-            placement: Placement::Detached(Draft::plain(0, text)),
+            placement: Placement::Detached(Draft {
+                lexical,
+                ..Draft::plain(0, text)
+            }),
             persisted,
             checkpoint: 0,
             late_ack_revision: None,
@@ -297,14 +325,16 @@ impl Store {
 
     pub fn attach(&mut self, handle: &Handle, attachment: Attachment) -> Result<Draft, Error> {
         let document = self.get_mut(handle)?;
-        if let Placement::Detached(draft) = &document.placement {
-            let seed = draft.clone();
-            document.placement = Placement::Attached(attachment);
-            document.assistance.attach();
-            Ok(seed)
-        } else {
-            Err(Error::Mounted)
+        if matches!(document.placement, Placement::Attached(_)) {
+            return Err(Error::Mounted);
         }
+        let Placement::Detached(seed) =
+            std::mem::replace(&mut document.placement, Placement::Attached(attachment))
+        else {
+            unreachable!("validated detached document");
+        };
+        document.assistance.attach();
+        Ok(seed)
     }
 
     pub fn assistance(
@@ -578,6 +608,32 @@ pub(crate) fn validate_source(text: &str) -> Result<(), Error> {
     }
 }
 
+pub(crate) fn compact_highlights(
+    spans: Vec<HighlightSpan>,
+) -> Result<Vec<SourceHighlightSpan>, Error> {
+    const _: () = assert!(MAX_HIGHLIGHT_SPANS == MAX_SOURCE_HIGHLIGHT_SPANS);
+    if spans.len() > MAX_HIGHLIGHT_SPANS {
+        return Err(Error::LimitExceeded);
+    }
+    let compact = |value| u32::try_from(value).map_err(|_| Error::InvalidRange);
+    let mut result = Vec::with_capacity(spans.len());
+    for span in spans {
+        result.push(SourceHighlightSpan {
+            start: compact(span.start)?,
+            end: compact(span.end)?,
+            foreground: compact(span.foreground)?,
+        });
+    }
+    Ok(result)
+}
+
+pub(crate) fn highlight_error(error: SourceHighlightError) -> Error {
+    match error {
+        SourceHighlightError::InvalidRange => Error::InvalidRange,
+        SourceHighlightError::LimitExceeded => Error::LimitExceeded,
+    }
+}
+
 pub(crate) fn validate_identity(text: &str) -> Result<(), Error> {
     if text.is_empty() || text.len() > MAX_IDENTITY_BYTES || text.contains('\0') {
         return Err(Error::InvalidText);
@@ -589,6 +645,56 @@ pub(crate) fn validate_identity(text: &str) -> Result<(), Error> {
 mod tests {
     use super::*;
     use gpuio_protocol::{NodeId, WindowId};
+
+    #[test]
+    fn initial_lexical_is_validated_and_reload_discards_it_before_attach() {
+        let mut store = Store::default();
+        let source = "aλ\r\n";
+        let span = |start, end| HighlightSpan {
+            start,
+            end,
+            foreground: 7,
+        };
+        let open = |store: &mut Store, available, spans| {
+            store.open_with_lexical(
+                "source".into(),
+                source.into(),
+                Backing::Unbacked,
+                available,
+                spans,
+            )
+        };
+        for (start, end) in [(2, 3), (0, 4), (0, 6)] {
+            assert_eq!(
+                open(&mut store, usize::MAX, vec![span(start, end)]),
+                Err(Error::InvalidRange)
+            );
+        }
+        assert_eq!(
+            open(&mut store, RESERVED_BYTES - 1, vec![span(1, 3)]),
+            Err(Error::LimitExceeded)
+        );
+        assert_eq!(store.last_incarnation, 0);
+        assert_eq!(store.reserved_bytes(), 0);
+
+        let handle = open(&mut store, RESERVED_BYTES, vec![span(1, 3)]).unwrap();
+        assert_eq!(store.reserved_bytes(), RESERVED_BYTES);
+        let guard = store.read(&handle, None).unwrap().guard;
+        let reload = store
+            .prepare_reload(
+                guard,
+                ReloadPolicy::DiscardLocal,
+                source.into(),
+                "v2".into(),
+                None,
+            )
+            .unwrap();
+        store.finish_reload(reload);
+        assert_eq!(store.reserved_bytes(), RESERVED_BYTES);
+        let draft = store.attach(&handle, placement(1)).unwrap();
+        assert!(draft.lexical.is_empty());
+        assert_eq!(draft.revision, 1);
+    }
 
     fn placement(generation: i64) -> Attachment {
         Attachment {

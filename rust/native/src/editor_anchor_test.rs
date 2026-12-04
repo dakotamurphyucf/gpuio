@@ -35,6 +35,15 @@ fn editor_config(disabled: bool) -> EditorConfig {
 
 impl Fixture {
     fn new(text: &str) -> Self {
+        Self::open(document::Request::Open(
+            "anchor".into(),
+            text.into(),
+            document::Backing::Unbacked,
+        ))
+    }
+
+    fn open(request: document::Request) -> Self {
+        use crate::editor_document_store::Dispatch;
         let mut app = TestAppContext::single();
         app.update(gpui_base::init);
         let (reader, writer) = UnixStream::pair().unwrap();
@@ -46,16 +55,14 @@ impl Fixture {
             .borrow_mut()
             .open(1, wid, "Anchor", 440., 240.)
             .unwrap();
-        let handle = session
+        let Dispatch::Complete(document::Response::Opened(handle)) = session
             .borrow_mut()
             .editor_documents
-            .open(
-                "anchor".into(),
-                text.into(),
-                document::Backing::Unbacked,
-                crate::editor_document_store::RESERVED_BYTES,
-            )
-            .unwrap();
+            .request(request, None, crate::editor_document_store::RESERVED_BYTES)
+            .unwrap()
+        else {
+            panic!("document open response");
+        };
         let (view, cx) = app.add_window_view(|_, _| View::new(wid, session, transport));
         let mut fixture = Self {
             view,
@@ -278,6 +285,92 @@ impl Fixture {
             })
             .collect()
     }
+}
+
+#[test]
+fn initial_lexical_paints_on_first_attach_and_only_current_lexical_survives_remount() {
+    let source = "é\r\nlet value = 7\n";
+    let start = source.find("let").unwrap();
+    let ink = 0x12_d4_87;
+    let checked_ink = 0xf3_38_67;
+    let highlight = |start: usize, foreground| document::HighlightSpan {
+        start: start as i64,
+        end: (start + 3) as i64,
+        foreground,
+    };
+    let mut fixture = Fixture::open(document::Request::OpenWithLexical(
+        "lexical".into(),
+        source.into(),
+        document::Backing::Unbacked,
+        vec![highlight(start, ink)],
+    ));
+    let colors = |fixture: &mut Fixture| {
+        fixture.cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let sprites = window.painted_monochrome_sprites();
+            [ink, checked_ink].map(|foreground| {
+                let expected: gpui::Hsla = gpui::rgb(foreground as u32).into();
+                sprites.iter().any(|sprite| sprite.color == expected)
+            })
+        })
+    };
+    let set_layer = |fixture: &mut Fixture, revision, layer, span| {
+        fixture.cx.update(|window, cx| {
+            fixture.view.update(cx, |view, cx| {
+                view.editors[&fixture.node]
+                    .document_set_highlights(revision, layer, vec![span], window, cx)
+                    .unwrap();
+            });
+        });
+    };
+    let remount = |fixture: &mut Fixture, generation| {
+        fixture.apply(vec![
+            Op::Splice(node(0, 1), 0, 1, vec![]),
+            Op::Remove(fixture.node),
+        ]);
+        fixture.node = node(1, generation);
+        fixture.apply(fixture.mount_ops());
+    };
+
+    assert_eq!(colors(&mut fixture), [true, false]);
+    set_layer(
+        &mut fixture,
+        0,
+        document::HighlightLayer::Semantic,
+        highlight(start, checked_ink),
+    );
+    assert_eq!(colors(&mut fixture), [false, true]);
+    remount(&mut fixture, 2);
+    assert_eq!(colors(&mut fixture), [true, false]);
+    fixture.activate();
+    fixture.edit(|state, _, cx| {
+        assert_eq!(state.bridge_revision(), 0);
+        assert_eq!(state.value().as_ref(), source);
+        assert!(state.bridge_select(start, start, cx));
+    });
+    fixture.cx.simulate_keystrokes("x");
+    fixture.edit(|state, _, _| {
+        assert_eq!(state.bridge_revision(), 1);
+        assert_eq!(state.value().as_ref(), "é\r\nxlet value = 7\n");
+    });
+    assert_eq!(colors(&mut fixture), [false, false]);
+    set_layer(
+        &mut fixture,
+        1,
+        document::HighlightLayer::Lexical,
+        highlight(start + 1, ink),
+    );
+    assert_eq!(colors(&mut fixture), [true, false]);
+    fixture.edit(|state, window, cx| {
+        state.replace_and_mark_text_in_range(None, "日", Some(0..1), window, cx);
+        assert!(state.bridge_composition().is_some());
+    });
+    remount(&mut fixture, 3);
+    fixture.edit(|state, _, _| {
+        assert!(state.bridge_composition().is_none());
+        assert_eq!(state.value().as_ref(), "é\r\nxlet value = 7\n");
+    });
+    assert_eq!(colors(&mut fixture), [false, false]);
 }
 
 fn observed(value: Observation) -> document::Response {

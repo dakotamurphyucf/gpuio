@@ -10135,6 +10135,13 @@ impl InputBaseState<crate::input::TextareaMode> {
 
 /// Methods that only a source-code editor offers.
 impl InputBaseState<crate::input::EditorMode> {
+    /// The accepted lexical layer for this exact, unmarked source revision.
+    #[doc(hidden)]
+    pub fn source_lexical_highlights(&self) -> &[super::SourceHighlightSpan] {
+        self.source_highlights()
+            .map_or(&[], SourceHighlights::lexical)
+    }
+
     /// Replace a source foreground layer after the bridge has verified the
     /// attachment and revision. The bridge refreshes the containing window.
     #[doc(hidden)]

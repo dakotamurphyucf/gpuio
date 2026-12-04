@@ -6,8 +6,14 @@ type t
 
 module Error = Gpuio.Editor_document.Error
 
+(** [initial_lexical] supplies the lexical foreground for [contents] before
+    the editor's first paint. All endpoints are UTF-8 byte boundaries that
+    cannot split CRLF. Invalid spans fail the open before creating a document.
+    An unopened reload discards it. A later attachment can restore the
+    accepted lexical layer of the same committed source revision. *)
 val open_document
-  :  App.t
+  :  ?initial_lexical:Gpuio.Editor_document.Highlight.Spans.t
+  -> App.t
   -> id:Gpuio.Editor_document.Id.t
   -> contents:Gpuio.Editor_document.Contents.t
   -> backing:Gpuio.Editor_document.Backing.t
@@ -329,7 +335,8 @@ end
 
     A successful command schedules painting and leaves source, selection, undo
     and revision intact. The last accepted command for a layer at the same
-    revision wins. A change of revision or attachment discards both layers.
+    revision wins. A change of revision discards both layers. A change of
+    attachment keeps only lexical spans for the same committed revision.
     Composing editors reject updates. Hidden retained, read-only and disabled
     editors can accept them. Failed updates leave both layers intact. *)
 val set_highlights
