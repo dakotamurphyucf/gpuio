@@ -25,19 +25,23 @@ let request app message ~decode =
     | response -> decode response)
 ;;
 
-let open_document app ~id ~contents ~backing =
-  request
-    app
-    (Open
-       ( Value.Expert.id_to_wire id
-       , Value.Contents.text contents
-       , Value.Expert.backing_to_wire backing ))
-    ~decode:(function
-      | Opened handle ->
-        (match Value.Expert.handle_of_wire handle with
-         | Ok handle when Value.Id.equal (Value.Handle.id handle) id -> Ok { app; handle }
-         | Ok _ | Error _ -> Error Error.Native_failure)
-      | _ -> Error Native_failure)
+let open_document ?initial_lexical app ~id ~contents ~backing =
+  let native_id = Value.Expert.id_to_wire id in
+  let text = Value.Contents.text contents in
+  let backing = Value.Expert.backing_to_wire backing in
+  let request_value : Wire.Request.t =
+    match initial_lexical with
+    | None -> Open (native_id, text, backing)
+    | Some spans ->
+      Open_with_lexical
+        (native_id, text, backing, Value.Expert.highlight_spans_to_wire spans)
+  in
+  request app request_value ~decode:(function
+    | Opened handle ->
+      (match Value.Expert.handle_of_wire handle with
+       | Ok handle when Value.Id.equal (Value.Handle.id handle) id -> Ok { app; handle }
+       | Ok _ | Error _ -> Error Error.Native_failure)
+    | _ -> Error Native_failure)
 ;;
 
 module Guard = struct

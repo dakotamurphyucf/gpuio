@@ -230,6 +230,21 @@ let%expect_test "highlight spans are opaque, bounded and disjoint" =
   [%expect {| |}]
 ;;
 
+let%expect_test "opening with initial lexical foreground matches the paired wire shape" =
+  let module Bridge = Gpuio_protocol.Wire in
+  let open_source spans =
+    Bridge.Message.Editor_document
+      (3L, Open_with_lexical ("doc", "aλ\r\n", Unbacked, spans))
+  in
+  let span : Wire.Highlight.Span.t = { start = 1L; end_ = 3L; foreground = 7L } in
+  assert (
+    String.equal
+      (Bridge.Message.encode (open_source [ span ]) |> ok)
+      "\x18\x03\x0d\x03doc\x05a\xce\xbb\r\n\x00\x01\x01\x03\x07");
+  assert (Result.is_error (Bridge.Message.encode (open_source [ span; span ])));
+  [%expect {| |}]
+;;
+
 let%expect_test "assistance reply shape and exact engine payload" =
   let module Assistance = Gpuio.Editor_assistance in
   let module Value = Wire.Assistance in

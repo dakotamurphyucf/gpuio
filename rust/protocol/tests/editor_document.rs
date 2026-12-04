@@ -163,9 +163,26 @@ fn largest_document_values_allow_envelope_headroom() {
         }),
     };
     let snapshot_response = Response::Snapshot(snapshot);
-    let open = Request::Open(document.id, text.clone(), Backing::Version(backing.clone()));
+    let open = Request::Open(
+        document.id.clone(),
+        text.clone(),
+        Backing::Version(backing.clone()),
+    );
+    let seeded_open = Request::OpenWithLexical(
+        document.id,
+        text.clone(),
+        Backing::Version(backing.clone()),
+        (0..MAX_HIGHLIGHT_SPANS)
+            .map(|index| HighlightSpan {
+                start: (MAX_TEXT_BYTES - MAX_HIGHLIGHT_SPANS + index) as i64,
+                end: (MAX_TEXT_BYTES - MAX_HIGHLIGHT_SPANS + index + 1) as i64,
+                foreground: 0xff_ffff,
+            })
+            .collect(),
+    );
     let lengths = [
         bytes(&open).len(),
+        bytes(&seeded_open).len(),
         bytes(&Request::Reload(
             guard.clone(),
             ReloadPolicy::DiscardLocal,
@@ -182,7 +199,7 @@ fn largest_document_values_allow_envelope_headroom() {
         }))
         .len(),
     ];
-    assert_eq!(lengths, [262_669, 262_696, 262_755, 262_705]);
+    assert_eq!(lengths, [262_669, 324_112, 262_696, 262_755, 262_705]);
     for length in lengths {
         assert!(length >= MAX_TEXT_BYTES);
         // Allow outer opcode, correlation and batch metadata.
@@ -192,6 +209,8 @@ fn largest_document_values_allow_envelope_headroom() {
     let encoded = bytes(&message);
     assert!(encoded.len() < MAX_MESSAGE_BYTES);
     assert_eq!(decode(&encoded), Ok(message));
+    let seeded_message = Message::EditorDocument(i64::MAX, seeded_open);
+    assert_eq!(decode(&bytes(&seeded_message)), Ok(seeded_message));
     let one = Event::EditorDocumentResponse(i64::MAX, snapshot_response);
     let mut batch = vec![one.clone(), one.clone(), one.clone()];
     assert!(bytes(&batch).len() < MAX_MESSAGE_BYTES);
@@ -440,6 +459,29 @@ fn highlight_requests_are_bounded_and_validate_wire_fields() {
     let layer = encoded.len() - 2;
     encoded[layer] = 2;
     assert_eq!(decode(&encoded), Err(DecodeError::Malformed));
+}
+
+#[test]
+fn opening_with_initial_lexical_uses_the_paired_wire_shape() {
+    let open = |spans| {
+        Message::EditorDocument(
+            3,
+            Request::OpenWithLexical("doc".into(), "aλ\r\n".into(), Backing::Unbacked, spans),
+        )
+    };
+    let span = HighlightSpan {
+        start: 1,
+        end: 3,
+        foreground: 7,
+    };
+    let request = open(vec![span]);
+    let encoded = b"\x18\x03\x0d\x03doc\x05a\xce\xbb\r\n\x00\x01\x01\x03\x07";
+    assert_eq!(bytes(&request).as_slice(), encoded);
+    assert_eq!(decode(encoded), Ok(request));
+    assert_eq!(
+        decode(&bytes(&open(vec![span; MAX_HIGHLIGHT_SPANS + 1]))),
+        Err(DecodeError::LimitExceeded),
+    );
 }
 
 #[test]

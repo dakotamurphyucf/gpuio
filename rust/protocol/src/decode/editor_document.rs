@@ -448,7 +448,7 @@ impl Decoder<'_> {
 
     pub(super) fn editor_document_request(&mut self) -> Result<Request, DecodeError> {
         Ok(match self.tag()? {
-            0 => {
+            tag @ (0 | 13) => {
                 let id = self.editor_document_identity()?;
                 let text = self.editor_document_text()?;
                 let backing = match self.tag()? {
@@ -456,7 +456,16 @@ impl Decoder<'_> {
                     1 => Backing::Version(self.editor_document_identity()?),
                     _ => return Err(DecodeError::Malformed),
                 };
-                Request::Open(id, text, backing)
+                if tag == 13 {
+                    Request::OpenWithLexical(
+                        id,
+                        text,
+                        backing,
+                        self.editor_document_highlight_spans()?,
+                    )
+                } else {
+                    Request::Open(id, text, backing)
+                }
             }
             1 => Request::Read(self.editor_document_handle()?),
             2 => Request::PrepareSave(self.editor_document_handle()?),

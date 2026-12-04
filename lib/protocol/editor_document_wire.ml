@@ -742,6 +742,7 @@ module Request = struct
     | Set_highlights of Target.t * Highlight.Layer.t * Highlight.Span.t list
     | Assistance of Handle.t * Assistance.Request.t
     | Anchor of Handle.t * Anchor.Request.t
+    | Open_with_lexical of string * string * Backing.t * Highlight.Span.t list
   [@@deriving bin_io, equal]
 
   let sexp_of_t = function
@@ -758,6 +759,7 @@ module Request = struct
     | Set_highlights _ -> Atom "Set_highlights"
     | Assistance _ -> Atom "Assistance"
     | Anchor _ -> Atom "Anchor"
+    | Open_with_lexical _ -> Atom "Open_with_lexical"
   ;;
 
   let valid = function
@@ -769,6 +771,7 @@ module Request = struct
     | Assistance (handle, request) ->
       Handle.valid handle && Assistance.Request.valid request
     | Anchor (handle, request) -> Handle.valid handle && Anchor.Request.valid request
+    | Open_with_lexical (_, _, _, spans) -> Highlight.valid spans
     | Open _
     | Read _
     | Prepare_save _
