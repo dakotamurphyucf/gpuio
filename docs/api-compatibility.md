@@ -24,7 +24,9 @@ native archive from another, even when both report the same protocol epoch.
 
 The [bridge](design/bridge-v1.md) uses encoding family v1 and an exact epoch-10
 handshake. Both runtimes reject epochs 1–9 and unknown future epochs. Epoch 10
-adds coordinated retained row action strips.
+adds coordinated retained row action strips and opt-in editor-strip completion
+placement. The existing `Completion.present` signature and its caret placement
+remain available.
 The legacy capability mask stays full. Pair OCaml and native builds from the same revision.
 Library releases and application persistence use separate version boundaries.
 

@@ -18,8 +18,13 @@ actions when pointer hit testing and paint are suppressed. `None` removes the
 role from a retained node. Epoch 10 also appends tag 2, `Styled_hover`, to
 Assistance `Present_information` content. The new tag carries bounded ordinary text
 and foreground runs using the text-content encoding. The plain hover and
-signature help tags and their encodings are unchanged. Both operations require
-paired epoch 10 runtimes.
+signature help tags and their encodings are unchanged.
+
+Assistance operation 13, `Present_completion_with_editor_strip`, carries the
+same bounded described candidates as operation 12. The receiver uses the painted
+caret when available and can use the editor's visible top edge when the caret
+is clipped. The legacy completion request encodings are unchanged. Build and
+install both runtimes from the same revision.
 
 Epoch 9 appends Assistance operation 12, `Present_described_completion`.
 It carries the existing completion candidate and an optional trailing detail

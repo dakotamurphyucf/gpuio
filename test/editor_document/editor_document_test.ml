@@ -435,6 +435,15 @@ let%expect_test "bounded completion and its exact dismissal match the native bri
       "\x18\x03\x0b\x03doc\x02\x0c\x02\x09\x02\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x01\x03cap\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x00");
   assert (
     String.equal
+      (send (Present_completion_with_editor_strip (2L, 9L, described_payload)))
+      "\x18\x03\x0b\x03doc\x02\x0d\x02\x09\x02\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x01\x03cap\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x00");
+  assert (
+    Result.is_error
+      (Bridge.Message.encode
+         (Editor_document
+            (3L, Assistance (document, Present_completion_with_editor_strip (2L, 9L, []))))));
+  assert (
+    String.equal
       (send (Dismiss_completion (2L, 9L)))
       "\x18\x03\x0b\x03doc\x02\x08\x02\x09");
   [%expect {| |}]

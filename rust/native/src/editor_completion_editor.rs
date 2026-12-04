@@ -1,12 +1,21 @@
 //! Exact completion admission and caret sampling on the native source entity.
 use super::{Instance, State};
 use crate::host::editor_assistance::Ticket;
-use gpui::{App, Bounds, Pixels, Size, Window};
-use gpuio_protocol::{editor_completion::DescribedCandidate, editor_document::Error};
+use gpui::{App, Bounds, Pixels, Size, Window, point, px, size};
+use gpui_base::input::BridgeAnchorUnavailable;
+use gpuio_protocol::{editor_completion::DescribedCandidate, editor_document::Error, v1::Align};
+use std::{cell::Cell, rc::Rc};
+
+#[derive(Clone, Copy)]
+pub(in crate::host) enum CompletionPlacement {
+    Caret,
+    CaretOrEditorStrip,
+}
 
 pub(in crate::host) struct CompletionAnchor {
     pub revision: i64,
-    pub caret: Bounds<Pixels>,
+    pub trigger: Bounds<Pixels>,
+    pub align: Align,
     pub viewport: Bounds<Pixels>,
 }
 
@@ -19,11 +28,22 @@ fn caret_visible(caret: Bounds<Pixels>, viewport: Bounds<Pixels>) -> bool {
 }
 
 impl Instance {
+    pub(in crate::host) fn watch_completion_prepaint(
+        &self,
+        cx: &mut App,
+    ) -> Option<Rc<Cell<Option<bool>>>> {
+        let State::SourceEditor(editor) = &self.state else {
+            return None;
+        };
+        Some(editor.update(cx, |editor, _| editor.bridge_watch_anchor_prepaint()))
+    }
+
     pub(in crate::host) fn completion_anchor(
         &self,
         ticket: &Ticket,
         candidates: Option<&[DescribedCandidate]>,
         minimum_viewport: Size<Pixels>,
+        placement: CompletionPlacement,
         window: &Window,
         cx: &App,
     ) -> Result<CompletionAnchor, Error> {
@@ -64,16 +84,38 @@ impl Instance {
             return Err(Error::ViewHidden);
         }
         let head = context.selection.head as usize;
-        let (caret, viewport) = editor
-            .bridge_anchor_geometry(&(head..head), window)
-            .map_err(|_| Error::ViewHidden)?;
+        if !editor.bridge_valid_source_range(&(head..head)) {
+            return Err(Error::InvalidRange);
+        }
+        let (caret, viewport) = match editor.bridge_anchor_geometry(&(head..head), window) {
+            Ok((caret, viewport)) => (Some(caret), viewport),
+            Err(BridgeAnchorUnavailable::Clipped)
+                if matches!(placement, CompletionPlacement::CaretOrEditorStrip) =>
+            {
+                let viewport = editor
+                    .bridge_anchor_viewport(window)
+                    .map_err(|_| Error::ViewHidden)?;
+                (None, viewport)
+            }
+            Err(_) => return Err(Error::ViewHidden),
+        };
         let viewport = viewport.intersect(&crate::window_frame::content_bounds(window));
         if viewport.size.width < minimum_viewport.width
             || viewport.size.height < minimum_viewport.height
-            || !caret_visible(caret, viewport)
         {
             return Err(Error::ViewHidden);
         }
+        let (trigger, align) = match caret.filter(|caret| caret_visible(*caret, viewport)) {
+            Some(caret) => (caret, Align::Start),
+            None if matches!(placement, CompletionPlacement::CaretOrEditorStrip) => (
+                Bounds::new(
+                    point(viewport.left(), viewport.top()),
+                    size(viewport.size.width, px(0.)),
+                ),
+                Align::End,
+            ),
+            None => return Err(Error::ViewHidden),
+        };
         if let Some(candidates) = candidates {
             let mut session = self.route.session.borrow_mut();
             session
@@ -92,7 +134,8 @@ impl Instance {
         }
         Ok(CompletionAnchor {
             revision: context.revision,
-            caret,
+            trigger,
+            align,
             viewport,
         })
     }

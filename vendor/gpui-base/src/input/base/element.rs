@@ -55,6 +55,18 @@ const MAX_HIGHLIGHT_LINE_LENGTH: usize = 10_000;
 const FOLD_CHEVRON_RIGHT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#;
 const FOLD_CHEVRON_DOWN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#;
 
+fn anchor_clip(input_bounds: Bounds<Pixels>, gutter: Pixels, window: &Window) -> Bounds<Pixels> {
+    let left = input_bounds.left() + gutter;
+    let text_bounds = Bounds::new(
+        point(left, input_bounds.top()),
+        size(
+            (input_bounds.right() - left).max(px(0.)),
+            input_bounds.size.height,
+        ),
+    );
+    window.content_mask().bounds.intersect(&text_bounds)
+}
+
 fn source_diagnostic_colors<M: InputModeKind>(
     state: &InputBaseState<M>,
     cx: &App,
@@ -2321,6 +2333,18 @@ impl<M: InputModeKind> Element for TextElement<M> {
             None
         };
 
+        if let Some(check) = state.anchor_prepaint.upgrade() {
+            let clip = anchor_clip(input_bounds, last_layout.line_number_width, window);
+            check.set(Some(
+                input_bounds == state.input_bounds
+                    && cursor_scroll_offset == state.last_layout_scroll_offset
+                    && state.last_layout.as_ref().is_some_and(|previous| {
+                        previous.anchor_clip == Some(clip)
+                            && previous.cursor_bounds == last_layout.cursor_bounds
+                    }),
+            ));
+        }
+
         let hover_definition_hitbox = M::hover_definition_hitbox(state, window, cx);
         let indent_guides_path =
             self.layout_indent_guides(state, &bounds, &last_layout, &text_style, window);
@@ -2806,17 +2830,8 @@ impl<M: InputModeKind> Element for TextElement<M> {
         }
 
         let anchor_window_viewport = window.viewport_size();
-        let anchor_clip = (window.element_opacity() > 0.0).then(|| {
-            let left = input_bounds.left() + prepaint.last_layout.line_number_width;
-            let text_bounds = Bounds::new(
-                point(left, input_bounds.top()),
-                size(
-                    (input_bounds.right() - left).max(px(0.)),
-                    input_bounds.size.height,
-                ),
-            );
-            window.content_mask().bounds.intersect(&text_bounds)
-        });
+        let anchor_clip = (window.element_opacity() > 0.0)
+            .then(|| anchor_clip(input_bounds, prepaint.last_layout.line_number_width, window));
         self.state.update(cx, |state, cx| {
             let geometry_changed = state.last_bounds != Some(bounds)
                 || state.input_bounds != input_bounds

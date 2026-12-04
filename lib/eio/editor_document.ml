@@ -346,16 +346,35 @@ module Completion = struct
     let dismiss t = Assistance.command t.owner (Dismiss_completion (t.generation, t.id))
   end
 
-  let present document ~if_current batch =
+  module Placement = struct
+    type t =
+      | Caret
+      | Caret_or_editor_strip
+  end
+
+  let present_with_placement document ~(placement : Placement.t) ~if_current batch =
     Assistance.with_request document if_current ~f:(fun generation id ->
       let open Effect.Let_syntax in
+      let described = Value.Expert.to_described_wire batch in
       let request : Wire.Assistance.Request.t =
-        match Value.Expert.to_described_wire batch with
-        | Some candidates -> Present_described_completion (generation, id, candidates)
-        | None -> Present_completion (generation, id, Value.Expert.to_wire batch)
+        match placement, described with
+        | Caret, Some candidates ->
+          Present_described_completion (generation, id, candidates)
+        | Caret, None -> Present_completion (generation, id, Value.Expert.to_wire batch)
+        | Caret_or_editor_strip, described ->
+          let candidates =
+            Option.value_or_thunk described ~default:(fun () ->
+              List.map (Value.Expert.to_wire batch) ~f:(fun candidate ->
+                ({ candidate; detail = None } : Value.Expert.Wire.Described.t)))
+          in
+          Present_completion_with_editor_strip (generation, id, candidates)
       in
       let%map result = Assistance.command document request in
       Result.map result ~f:(fun () -> { Offer.owner = document; generation; id }))
+  ;;
+
+  let present document ~if_current batch =
+    present_with_placement document ~placement:Caret ~if_current batch
   ;;
 end
 

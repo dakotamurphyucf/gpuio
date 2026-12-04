@@ -392,7 +392,7 @@ impl Decoder<'_> {
             1 => Request::Trigger,
             2 => Request::Await,
             3 => Request::CancelWait,
-            tag @ (4..=10 | 12) => {
+            tag @ (4..=10 | 12 | 13) => {
                 let view_generation = self.int()?;
                 let request_id = self.int()?;
                 if view_generation <= 0 || request_id <= 0 {
@@ -434,6 +434,11 @@ impl Decoder<'_> {
                     ),
                     10 => Request::DismissInformation(view_generation, request_id),
                     12 => Request::PresentDescribedCompletion(
+                        view_generation,
+                        request_id,
+                        self.editor_completions(true)?,
+                    ),
+                    13 => Request::PresentCompletionWithEditorStrip(
                         view_generation,
                         request_id,
                         self.editor_completions(true)?,

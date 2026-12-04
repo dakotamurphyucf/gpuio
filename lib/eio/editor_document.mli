@@ -211,6 +211,12 @@ module Completion : sig
     val dismiss : t -> (unit, Error.t) Result.t Bonsai.Effect.t
   end
 
+  module Placement : sig
+    type t =
+      | Caret
+      | Caret_or_editor_strip
+  end
+
   (** Consumes the exact request and presents a bounded list at the painted
       caret inside the editor's visible text viewport. Requires a focused,
       visible, editable source editor with no marked text. An unavailable caret
@@ -222,6 +228,18 @@ module Completion : sig
       validates the edit and resulting selection atomically. *)
   val present
     :  document
+    -> if_current:Assistance.Request.t
+    -> Value.Batch.t
+    -> (Offer.t, Error.t) Result.t Bonsai.Effect.t
+
+  (** Like [present], with an explicit placement. [Caret_or_editor_strip]
+      can use the visible viewport's top edge when the caret is clipped in an
+      otherwise eligible, painted editor. Both anchors require room for a
+      full usable row, and the same guarded edit is used on acceptance.
+      Compiled OCaml and native runtimes must come from the same checkout. *)
+  val present_with_placement
+    :  document
+    -> placement:Placement.t
     -> if_current:Assistance.Request.t
     -> Value.Batch.t
     -> (Offer.t, Error.t) Result.t Bonsai.Effect.t

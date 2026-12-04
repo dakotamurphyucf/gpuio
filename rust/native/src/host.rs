@@ -1953,7 +1953,7 @@ impl Render for View {
         if let Some(card) = self.render_information(window, cx) {
             root = root.child(card);
         }
-        if let Some(popup) = self.render_completion(window, cx) {
+        if let Some(popup) = self.render_completion(None, window, cx) {
             root = root.child(popup);
         }
         let id = self.id;

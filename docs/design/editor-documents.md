@@ -335,6 +335,12 @@ candidate row. Native checks candidate ranges against the original source
 without copying the document. Showing a list leaves editor focus, selection,
 text and undo intact.
 
+Call `Completion.present_with_placement` with `Caret_or_editor_strip` to use
+the same list at the upper trailing edge of the editor's visible text viewport
+when the caret has scrolled out of view. The viewport must still come from a
+current paint and fit a full candidate row. Presenting the list does not scroll
+the source or move the caret.
+
 Up and Down move the list highlight. Plain Tab and Return accept its current
 eligible row. Escape dismisses. A pointer can accept a row while focus stays in
 the editor. Modified Tab follows the native editor routing.
@@ -352,7 +358,8 @@ source change. Candidate generation and file access belong to the caller.
 
 Run the text input example with `--retained-completion`. Place the caret after
 the first line's `c` and press Command–Shift–J (Control–Shift–J on Linux) to try
-the delayed candidates.
+the delayed candidates. In `--retained-completion-strip` mode, scroll the same
+caret out of view while keeping editor focus, then use the same shortcut.
 
 ## Passive hover and signature help
 

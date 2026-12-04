@@ -1,5 +1,5 @@
 //! Route exact editor assistance to its retained instance and window surface.
-use super::View;
+use super::{View, editor::CompletionPlacement};
 use gpui::{Context, Pixels, Point, Window};
 use gpuio_protocol::{
     NodeId,
@@ -39,13 +39,34 @@ impl View {
         match message {
             Request::PresentCompletion(generation, request, candidates) => {
                 let candidates = candidates.into_iter().map(Into::into).collect();
-                self.set_completion(ticket(generation, request), Some(candidates), window, cx)?;
+                self.present_completion(
+                    ticket(generation, request),
+                    candidates,
+                    CompletionPlacement::Caret,
+                    window,
+                    cx,
+                )?;
             }
             Request::PresentDescribedCompletion(generation, request, candidates) => {
-                self.set_completion(ticket(generation, request), Some(candidates), window, cx)?;
+                self.present_completion(
+                    ticket(generation, request),
+                    candidates,
+                    CompletionPlacement::Caret,
+                    window,
+                    cx,
+                )?;
+            }
+            Request::PresentCompletionWithEditorStrip(generation, request, candidates) => {
+                self.present_completion(
+                    ticket(generation, request),
+                    candidates,
+                    CompletionPlacement::CaretOrEditorStrip,
+                    window,
+                    cx,
+                )?;
             }
             Request::DismissCompletion(generation, request) => {
-                self.set_completion(ticket(generation, request), None, window, cx)?;
+                self.dismiss_completion(&ticket(generation, request), cx)?;
             }
             Request::PresentInformation(generation, request, range, content) => {
                 self.present_information(ticket(generation, request), range, content, window, cx)?;

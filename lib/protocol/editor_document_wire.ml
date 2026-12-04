@@ -574,6 +574,8 @@ module Assistance = struct
       | Dismiss_information of int64 * int64
       | Trigger_at_pointer
       | Present_described_completion of int64 * int64 * Completion.Described.t list
+      | Present_completion_with_editor_strip of
+          int64 * int64 * Completion.Described.t list
     [@@deriving bin_io, equal]
 
     let valid = function
@@ -589,7 +591,8 @@ module Assistance = struct
       | Present_completion (view_generation, request_id, candidates) ->
         Int64.(view_generation > 0L && request_id > 0L)
         && Completion.valid_batch candidates
-      | Present_described_completion (view_generation, request_id, candidates) ->
+      | Present_described_completion (view_generation, request_id, candidates)
+      | Present_completion_with_editor_strip (view_generation, request_id, candidates) ->
         Int64.(view_generation > 0L && request_id > 0L)
         && Completion.Described.valid_batch candidates
       | Present_information (view_generation, request_id, range, content) ->

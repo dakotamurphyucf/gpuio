@@ -781,6 +781,25 @@ fn bounded_completion_and_its_exact_dismissal_match_ocaml() {
         b"\x18\x03\x0b\x03doc\x02\x0c\x02\x09\x02\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x01\x03cap\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x00"
     );
     assert_eq!(decode(&bytes(&mixed)), Ok(mixed));
+    let strip = |candidates| {
+        send(Assistance::PresentCompletionWithEditorStrip(
+            2, 9, candidates,
+        ))
+    };
+    let fallback = strip(vec![described.clone(), candidate.clone().into()]);
+    assert_eq!(
+        bytes(&fallback),
+        b"\x18\x03\x0b\x03doc\x02\x0d\x02\x09\x02\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x01\x03cap\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x00"
+    );
+    assert_eq!(decode(&bytes(&fallback)), Ok(fallback));
+    assert_eq!(decode(&bytes(&strip(vec![]))), Err(DecodeError::Malformed));
+    let mut malformed = bytes(&strip(vec![described.clone()]));
+    *malformed.last_mut().unwrap() = 0xff;
+    assert_eq!(decode(&malformed), Err(DecodeError::Malformed));
+    assert_eq!(
+        decode(&bytes(&strip(vec![described.clone(); MAX_CANDIDATES + 1]))),
+        Err(DecodeError::LimitExceeded)
+    );
     for detail in ["", "line\nbreak", "null\0character"] {
         let publish = describe(vec![DescribedCandidate {
             detail: Some(detail.into()),

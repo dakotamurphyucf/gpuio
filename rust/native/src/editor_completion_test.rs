@@ -42,9 +42,57 @@ impl Fixture {
         ))
     }
 
+    fn present_with_editor_strip(
+        &mut self,
+        at: &wire::Observation,
+        options: Vec<DescribedCandidate>,
+    ) -> Result<Option<document::Response>, document::Error> {
+        self.assistance(wire::Request::PresentCompletionWithEditorStrip(
+            at.view_generation,
+            at.request_id,
+            options,
+        ))
+    }
+
     fn completion_open(&mut self) -> bool {
         self.cx
             .update(|_, cx| self.view.read(cx).completion.is_some())
+    }
+
+    fn scroll_completion_past_caret(&mut self, clip: NodeId) -> gpui::Bounds<Pixels> {
+        use gpui_base::input::BridgeAnchorUnavailable;
+
+        self.cx.update(|window, cx| {
+            let scroll = &self.view.read(cx).scrolls[&clip].handle;
+            scroll.set_offset(point(px(0.), px(-72.)));
+            assert_eq!(scroll.offset().y, px(-72.));
+            window.refresh();
+        });
+        self.paint();
+        self.edit(|editor, window, cx| {
+            assert!(editor.focus_handle(cx).is_focused(window));
+            let (anchor, head) = editor.bridge_selection();
+            assert_eq!(anchor, head);
+            assert_eq!(
+                editor.bridge_anchor_geometry(&(head..head), window),
+                Err(BridgeAnchorUnavailable::Clipped)
+            );
+            editor.bridge_anchor_viewport(window).unwrap()
+        })
+    }
+
+    fn painted_completion_row(&mut self) -> gpui::Bounds<Pixels> {
+        self.cx.update(|_, cx| {
+            let (_, row) = self
+                .view
+                .read(cx)
+                .completion
+                .as_ref()
+                .unwrap()
+                .painted_active_row()
+                .unwrap();
+            fully_painted_row(row)
+        })
     }
 
     fn keys(&mut self, keys: &str) {
@@ -422,6 +470,292 @@ fn completion_retires_when_a_nested_clip_cannot_show_a_full_row() {
     });
     f.keys("enter");
     assert_eq!(f.state().0, "src/helpe\n");
+}
+
+#[test]
+fn completion_editor_strip_requires_a_current_painted_viewport() {
+    use document::Error::{StaleRequest, ViewHidden};
+    use gpui_base::input::BridgeAnchorUnavailable;
+    use gpuio_protocol::{HandlerId, input};
+
+    let source = "λ c\nnext line";
+    let mut f = Fixture::new(source);
+    let clip = node(2, 1);
+    let sibling = node(3, 1);
+    let sibling_handler = HandlerId::from_parts(3, 1).unwrap();
+    let viewport_style = |width, height| {
+        vec![
+            Style::Width(Length::Px(width)),
+            Style::Height(Length::Px(height)),
+            Style::Fields(vec![
+                Field::Display(1),
+                Field::Direction(1),
+                Field::OverflowX(1),
+                Field::OverflowY(3),
+            ]),
+        ]
+    };
+    f.apply(vec![
+        Op::Create(clip, Kind::Container, "".into(), None),
+        Op::SetStyle(clip, viewport_style(340., 145.)),
+        Op::Create(sibling, Kind::InputRegion, "".into(), Some(sibling_handler)),
+        Op::SetInputRegion(
+            sibling,
+            input::Config {
+                label: "Adjacent pointer target".into(),
+                disabled: false,
+                focus: input::Focus::None,
+                subscriptions: vec![input::Subscription {
+                    kind: input::Kind::MouseDown,
+                    phase: input::Phase::Bubble,
+                    policy: input::Policy::PreventDefault,
+                }],
+            },
+        ),
+        Op::SetStyle(
+            sibling,
+            vec![Style::Fields(vec![
+                Field::Position(1),
+                Field::Left(Length::Px(210.)),
+                Field::Top(Length::Px(0.)),
+                Field::Width(Length::Px(130.)),
+                Field::Height(Length::Px(145.)),
+            ])],
+        ),
+        Op::Splice(node(0, 1), 0, 1, vec![clip, sibling]),
+        Op::Splice(clip, 0, 0, vec![f.node]),
+        Op::SetStyle(
+            f.node,
+            vec![
+                Style::Width(Length::Px(340.)),
+                Style::Height(Length::Px(280.)),
+                Style::Shrink(0.),
+            ],
+        ),
+    ]);
+    f.activate();
+    f.edit(|state, _, cx| assert!(state.bridge_select(4, 4, cx)));
+    f.paint();
+    assert_eq!(
+        f.assistance(wire::Request::Configure(wire::Mode::Enabled(Some(7)))),
+        Ok(ACK)
+    );
+    let before = f.state();
+    let row = path_option(3..4, "café");
+
+    let current = f.observe_completion();
+    assert_eq!(
+        f.present_with_editor_strip(&current, vec![row.clone()]),
+        Ok(ACK),
+        "the opt-in also admits the ordinary visible caret"
+    );
+    f.paint();
+    f.keys("escape");
+    assert_eq!(f.state(), before);
+
+    let viewport = f.scroll_completion_past_caret(clip);
+    let current = f.observe_completion();
+    assert_eq!(
+        f.present_described(&current, vec![row.clone()]),
+        Err(ViewHidden)
+    );
+    assert_eq!(
+        f.present_with_editor_strip(&current, vec![row.clone()]),
+        Ok(ACK)
+    );
+    f.paint();
+    let painted = f.painted_completion_row();
+    assert!(painted.is_contained_within(&viewport));
+    assert!(painted.top() - viewport.top() <= px(32.));
+    assert!(viewport.right() - painted.right() <= px(32.));
+    assert_eq!(f.state(), before);
+    f.keys("tab");
+    assert_eq!(f.state().0, "λ café\nnext line");
+    assert_eq!(f.state().1, (8, 8));
+    f.edit(|state, window, cx| assert!(state.focus_handle(cx).is_focused(window)));
+    f.keys(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    assert_eq!(f.state().0, before.0);
+    assert_eq!(f.state().1, before.1);
+    assert_eq!(
+        f.present_with_editor_strip(&current, vec![row.clone()]),
+        Err(StaleRequest)
+    );
+
+    f.scroll_completion_past_caret(clip);
+    let current = f.observe_completion();
+    assert_eq!(
+        f.present_with_editor_strip(&current, vec![row.clone()]),
+        Ok(ACK)
+    );
+    f.paint();
+    let old_row = f.painted_completion_row();
+    let trailing_point = point(old_row.right() - px(8.), old_row.center().y);
+    let (painted, viewport, sibling_observations) = f.cx.update(|window, cx| {
+        // App::flush_effects also draws dirty windows in test mode. Sample the first
+        // frame and dispatch its pointer event inside the same update as the reflow.
+        f.view.update(cx, |view, cx| {
+            apply_ops(view, vec![Op::SetStyle(clip, viewport_style(210., 145.))], window, cx);
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let (painted, viewport) = {
+            let view = f.view.read(cx);
+            let State::SourceEditor(editor) = &view.editors[&f.node].state else {
+                unreachable!()
+            };
+            let editor = editor.read(cx);
+            assert_eq!(
+                editor.bridge_anchor_geometry(&(4..4), window),
+                Err(BridgeAnchorUnavailable::Clipped)
+            );
+            let viewport = editor.bridge_anchor_viewport(window).unwrap();
+            let painted = view.completion.as_ref().and_then(|offer| offer.painted_row("0"));
+            (painted, viewport)
+        };
+        assert!(!viewport.contains(&trailing_point));
+        let modifiers = gpui::Modifiers::default();
+        let button = gpui::MouseButton::Left;
+        window.dispatch_event(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+            position: trailing_point, modifiers, button, click_count: 1, first_mouse: false,
+        }), cx);
+        window.dispatch_event(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+            position: trailing_point, modifiers, button, click_count: 1,
+        }), cx);
+        let sibling_observations = f.view.read(cx).transport.mailbox.lock().unwrap().drain(128)
+            .into_iter().filter(|event| {
+                matches!(event, Event::InputObserved(_, node, handler, _, input::Event::MouseDown(_))
+                    if *node == sibling && *handler == sibling_handler)
+            }).count();
+        (painted, viewport, sibling_observations)
+    });
+    let after_click = f.state();
+    assert!(
+        sibling_observations == 1
+            && after_click.0 == before.0
+            && after_click.1 == before.1
+            && painted.is_none_or(|row| row.intersect(&viewport) == row),
+        "first frame exposed an obsolete completion row: old={old_row:?}, row={painted:?}, viewport={viewport:?}, point={trailing_point:?}, sibling presses={sibling_observations}, source changed={}, selection changed={}",
+        after_click.0 != before.0,
+        after_click.1 != before.1,
+    );
+
+    // A click outside the current offer closes it. Re-open on the reflowed editor.
+    let current = f.observe_completion();
+    assert_eq!(
+        f.present_with_editor_strip(&current, vec![row.clone()]),
+        Ok(ACK)
+    );
+    f.paint();
+    let relocated = f.painted_completion_row();
+    assert_eq!(relocated.intersect(&viewport), relocated);
+    f.cx.simulate_click(relocated.center(), gpui::Modifiers::default());
+    assert_eq!(f.state().0, "λ café\nnext line");
+    assert_eq!(f.state().1, (8, 8));
+    f.keys(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    assert_eq!(f.state().0, before.0);
+    assert_eq!(f.state().1, before.1);
+
+    f.scroll_completion_past_caret(clip);
+    let current = f.observe_completion();
+    assert_eq!(f.present_with_editor_strip(&current, vec![row]), Ok(ACK));
+    f.paint();
+    f.apply(vec![Op::SetStyle(clip, viewport_style(210., 42.))]);
+    f.paint();
+    assert!(!f.completion_open());
+    f.keys("enter");
+    assert_eq!(f.state().0, "λ c\n\nnext line");
+}
+
+#[test]
+fn completion_editor_strip_follows_a_nested_deferred_editor() {
+    use gpuio_protocol::{
+        HandlerId,
+        v1::{FocusScopeConfig, OverlayConfig, OverlayKind},
+    };
+
+    let mut f = Fixture::new("λ c\nnext line");
+    let outer = node(2, 1);
+    let inner = node(3, 1);
+    let clip = node(4, 1);
+    let mut ops = Vec::new();
+    for (dialog, label, handler) in [(outer, "Outer dialog", 2), (inner, "Editor dialog", 3)] {
+        ops.extend([
+            Op::Create(
+                dialog,
+                Kind::FocusScope,
+                "".into(),
+                HandlerId::from_parts(handler, 1),
+            ),
+            Op::SetFocusScope(
+                dialog,
+                FocusScopeConfig {
+                    trap: true,
+                    auto_focus: true,
+                    restore_focus: true,
+                },
+            ),
+            Op::SetOverlay(
+                dialog,
+                Some(OverlayConfig {
+                    kind: OverlayKind::Dialog,
+                    label: label.into(),
+                    width: 320.,
+                    dismiss_on_escape: true,
+                    dismiss_on_outside_pointer: false,
+                }),
+            ),
+        ]);
+    }
+    ops.extend([
+        Op::Create(clip, Kind::Container, "".into(), None),
+        Op::SetStyle(
+            clip,
+            vec![
+                Style::Height(Length::Px(120.)),
+                Style::Fields(vec![
+                    Field::Display(1),
+                    Field::Direction(1),
+                    Field::OverflowY(3),
+                ]),
+            ],
+        ),
+        Op::Splice(node(0, 1), 0, 1, vec![outer]),
+        Op::Splice(outer, 0, 0, vec![inner]),
+        Op::Splice(inner, 0, 0, vec![clip]),
+        Op::Splice(clip, 0, 0, vec![f.node]),
+        Op::SetStyle(
+            f.node,
+            vec![Style::Height(Length::Px(280.)), Style::Shrink(0.)],
+        ),
+    ]);
+    f.apply(ops);
+    f.activate();
+    f.edit(|state, _, cx| assert!(state.bridge_select(4, 4, cx)));
+    f.paint();
+    assert_eq!(
+        f.assistance(wire::Request::Configure(wire::Mode::Enabled(Some(7)))),
+        Ok(ACK)
+    );
+    let viewport = f.scroll_completion_past_caret(clip);
+
+    let current = f.observe_completion();
+    assert_eq!(
+        f.present_with_editor_strip(&current, vec![path_option(3..4, "café")]),
+        Ok(ACK)
+    );
+    f.paint();
+    let row = f.painted_completion_row();
+    assert_eq!(row.intersect(&viewport), row);
+    f.cx.simulate_click(row.center(), gpui::Modifiers::default());
+    assert_eq!(f.state().0, "λ café\nnext line");
 }
 
 #[test]
