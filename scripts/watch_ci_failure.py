@@ -8,12 +8,12 @@ import time
 
 
 def outcome(run):
-    for job in run["jobs"]:
-        for step in job["steps"]:
+    for job in run["jobs"] or []:
+        for step in job["steps"] or []:
             if step["conclusion"] in {"failure", "timed_out"}:
                 return 1, (f'{job["name"]} — {step["name"]} ({step["conclusion"]})\n'
                            f'{job["url"]}#step:{step["number"]}:1')
-        if job["conclusion"] in {"failure", "timed_out", "action_required", "startup_failure"}:
+        if job["conclusion"] in {"failure", "timed_out", "cancelled", "action_required", "startup_failure"}:
             return 1, f'{job["name"]} ({job["conclusion"]})\n{job["url"]}'
     if run["status"] == "completed":
         conclusion = run["conclusion"]
