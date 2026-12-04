@@ -319,17 +319,20 @@ OCaml and native libraries together.
 
 `Gpuio_eio.Editor_document.Completion.present` uses the exact current assistance
 request and a caret from a completed native paint. The retained view must be
-focused, visible and editable, with no marked input. Native checks candidate
-ranges against the original source without copying the document. Showing a
-list leaves editor focus, selection, text and undo intact.
+focused, visible and editable, with no marked input. The list fits inside the
+editor's visible text viewport and needs room for at least one full, usable
+candidate row. Native checks candidate ranges against the original source
+without copying the document. Showing a list leaves editor focus, selection,
+text and undo intact.
 
 Up and Down move the list highlight. Plain Tab and Return accept its current
 eligible row. Escape dismisses. A pointer can accept a row while focus stays in
 the editor. Modified Tab follows the native editor routing.
 `Completion.Offer.dismiss` dismisses only its exact offer. Native retires the
 list when its attachment, revision, selection, eligibility or request changes,
-or when its anchor is no longer available. Normal editor keys and input-method
-handling resume as soon as the offer retires.
+when its anchor is no longer available, or when resize or scrolling leaves
+insufficient room for a full row. Normal editor keys and input-method handling
+resume as soon as the offer retires.
 
 Acceptance rechecks the native context and applies one edit through the
 retained document's guarded edit path. The requested selection is validated

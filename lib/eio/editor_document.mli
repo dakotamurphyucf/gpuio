@@ -205,12 +205,15 @@ module Completion : sig
     val dismiss : t -> (unit, Error.t) Result.t Bonsai.Effect.t
   end
 
-  (** Consumes the exact request and presents an editor-owned bounded list at
-      its painted caret. Requires a focused, visible, editable source editor
-      with no marked text. An unavailable caret returns [View_hidden]. The
-      editor keeps focus. Up, Down, Return and Escape are handled only while
-      this offer is current. A context change retires it. Acceptance reapplies
-      the edit guard and validates the edit and resulting selection atomically. *)
+  (** Consumes the exact request and presents a bounded list at the painted
+      caret inside the editor's visible text viewport. Requires a focused,
+      visible, editable source editor with no marked text. An unavailable caret
+      or insufficient room for a full, usable candidate row returns
+      [View_hidden]. The editor keeps focus. Up, Down, plain Tab, Return and
+      Escape are handled only while the offer is current. A context change or
+      loss of room for a full row after resize or scrolling retires the offer and
+      restores normal key handling. Acceptance reapplies the edit guard and
+      validates the edit and resulting selection atomically. *)
   val present
     :  document
     -> if_current:Assistance.Request.t
