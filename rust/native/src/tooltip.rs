@@ -680,6 +680,7 @@ impl View {
             wrapper = wrapper.child(
                 deferred(super::popup::Surface {
                     geometry: node.placement_geometry,
+                    fit_within: None,
                     trigger: anchor_bounds,
                     placement: node.placement.unwrap_or(Placement {
                         side: Side::Top,

@@ -1,6 +1,9 @@
 //! Exercise the exact completion owner with rendered anchors and native input.
 use super::*;
-use gpuio_protocol::{editor_assistance as wire, editor_completion::Candidate};
+use gpuio_protocol::{
+    editor_assistance as wire,
+    editor_completion::{Candidate, DescribedCandidate},
+};
 
 const ACK: Option<document::Response> = Some(document::Response::Assistance(wire::Response::Ack));
 
@@ -151,6 +154,119 @@ fn completion_acceptance_uses_the_atomic_edit_and_keeps_native_focus() {
     assert_eq!(f.state(), before);
     f.keys("enter");
     assert_eq!(f.state().0, "λ c\n");
+}
+
+#[test]
+fn path_completion_in_a_split_editor_keeps_full_rows_clickable() {
+    let source = "(* é 😀 *)\r\nlet origin = \"src/helpe\"\r\n";
+    let replacement = "src/helpers.chatml";
+    let start = source.find("src/helpe").unwrap();
+    let end = start + "src/helpe".len();
+    let mut f = Fixture::new(source);
+    let inspector = node(2, 1);
+    f.cx.update(|window, _| window.resize(size(px(690.), px(260.))));
+    f.apply(vec![
+        Op::SetStyle(
+            node(0, 1),
+            vec![Style::Fields(vec![Field::Display(1), Field::Direction(0)])],
+        ),
+        Op::Create(
+            inspector,
+            Kind::Button,
+            "Inspector".into(),
+            Some(gpuio_protocol::HandlerId::from_parts(2, 1).unwrap()),
+        ),
+        Op::SetStyle(
+            inspector,
+            vec![
+                Style::Width(Length::Px(200.)),
+                Style::Height(Length::Px(155.)),
+            ],
+        ),
+        Op::Splice(node(0, 1), 1, 0, vec![inspector]),
+    ]);
+    let undo = if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    };
+    for (width, height, last) in [(430., 155., 0), (235., 108., 7)] {
+        f.apply(vec![Op::SetStyle(
+            f.node,
+            vec![
+                Style::Width(Length::Px(width)),
+                Style::Height(Length::Px(height)),
+                Style::Shrink(0.),
+            ],
+        )]);
+        f.activate();
+        f.edit(|state, _, cx| assert!(state.bridge_select(end, end, cx)));
+        f.paint();
+        assert_eq!(
+            f.assistance(wire::Request::Configure(wire::Mode::Enabled(Some(7)))),
+            Ok(ACK)
+        );
+        let current = f.observe_completion();
+        let rows = (0..=last)
+            .map(|index| DescribedCandidate {
+                candidate: Candidate {
+                    label: format!("{replacement} {index}"),
+                    edit: document::Edit {
+                        start: start as i64,
+                        end: end as i64,
+                        replacement: replacement.into(),
+                    },
+                    selection: EditorSelection {
+                        anchor: (start + replacement.len()) as i64,
+                        head: (start + replacement.len()) as i64,
+                    },
+                },
+                detail: Some("Authorized path".into()),
+            })
+            .collect();
+        assert_eq!(
+            f.assistance(wire::Request::PresentDescribedCompletion(
+                current.view_generation,
+                current.request_id,
+                rows,
+            )),
+            Ok(ACK)
+        );
+        f.paint();
+        for _ in 0..last {
+            f.keys("down");
+        }
+        let (editor, row) = f.cx.update(|_, cx| {
+            let view = f.view.read(cx);
+            (
+                view.editors[&f.node].input_bounds(cx),
+                view.completion
+                    .as_ref()
+                    .unwrap()
+                    .painted_row(&last.to_string())
+                    .unwrap(),
+            )
+        });
+        assert!(
+            row.is_contained_within(&editor),
+            "painted row {row:?} extends into the Inspector outside {editor:?}"
+        );
+        assert_eq!(row.size.height, px(26.));
+        if last == 0 {
+            assert!(row.size.width >= px(320.));
+        } else {
+            assert!(row.size.width > px(145.) && row.size.width < px(235.));
+        }
+        f.cx.simulate_click(row.center(), gpui::Modifiers::default());
+        f.paint();
+        assert!(!f.completion_open());
+        assert_eq!(f.state().0, source.replacen("src/helpe", replacement, 1));
+        let caret = start + replacement.len();
+        assert_eq!(f.state().1, (caret, caret));
+        f.edit(|state, window, cx| assert!(state.focus_handle(cx).is_focused(window)));
+        f.keys(undo);
+        assert_eq!((f.state().0, f.state().1), (source.into(), (end, end)));
+    }
 }
 
 #[test]

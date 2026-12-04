@@ -256,6 +256,7 @@ pub(super) fn element(
             .expect("mounted overlay scope");
         deferred(super::popup::Surface {
             geometry: node.placement_geometry,
+            fit_within: None,
             trigger,
             placement,
             content: panel.into_any_element(),

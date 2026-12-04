@@ -245,6 +245,7 @@ impl View {
             deferred(popup::Surface {
                 trigger: Rc::new(Cell::new(bounds)),
                 geometry: None,
+                fit_within: None,
                 placement: Placement {
                     side: Side::Top,
                     align: Align::Start,

@@ -1,8 +1,8 @@
 //! Deferred surfaces resolve the current frame's trigger bounds during prepaint,
 //! after ordinary layout. This avoids positioning from a previous-frame cache.
 use gpui::{
-    AnyElement, App, Bounds, Element, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
-    Pixels, Point, Size, Window, px,
+    AnyElement, App, Bounds, ContentMask, Element, GlobalElementId, InspectorElementId,
+    IntoElement, LayoutId, Pixels, Point, Size, Window, px,
 };
 use gpuio_protocol::v1::{Align, Placement, Side};
 use std::{cell::Cell, rc::Rc};
@@ -11,7 +11,16 @@ pub(super) struct Surface {
     pub trigger: Rc<Cell<Bounds<Pixels>>>,
     pub placement: Placement,
     pub geometry: Option<gpuio_protocol::placement_geometry::Config>,
+    pub fit_within: Option<Bounds<Pixels>>,
     pub content: AnyElement,
+}
+
+impl Surface {
+    fn fit_mask(&self, window: &Window) -> Option<ContentMask<Pixels>> {
+        self.fit_within.map(|viewport| ContentMask {
+            bounds: viewport.intersect(&crate::window_frame::content_bounds(window)),
+        })
+    }
 }
 
 fn origin(
@@ -184,16 +193,23 @@ impl Element for Surface {
         cx: &mut App,
     ) {
         let child = window.layout_bounds(*layout);
+        let mask = self.fit_mask(window);
+        let fit = mask.as_ref().map_or_else(
+            || crate::window_frame::content_bounds(window),
+            |mask| mask.bounds,
+        );
         let desired = resolve(
             self.trigger.get(),
             child.size,
-            crate::window_frame::content_bounds(window),
+            fit,
             self.placement,
             self.geometry,
         );
         let offset = desired - child.origin;
-        window.with_element_offset(offset, |window| {
-            self.content.prepaint(window, cx);
+        window.with_content_mask(mask, |window| {
+            window.with_element_offset(offset, |window| {
+                self.content.prepaint(window, cx);
+            });
         });
     }
     fn paint(
@@ -206,7 +222,10 @@ impl Element for Surface {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.content.paint(window, cx);
+        let mask = self.fit_mask(window);
+        window.with_content_mask(mask, |window| {
+            self.content.paint(window, cx);
+        });
     }
 }
 
@@ -255,6 +274,22 @@ mod tests {
             point(px(29.), px(311.))
         );
     }
+    #[test]
+    fn a_sized_popup_fits_the_offset_editor_at_either_horizontal_edge() {
+        let viewport = Bounds::new(point(px(209.), px(40.)), size(px(235.), px(108.)));
+        let popup = size(px(219.), px(92.));
+        let placement = Placement {
+            offset: 3.,
+            ..Placement::default()
+        };
+        for (x, y) in [(211., 42.), (442., 128.)] {
+            let caret = Bounds::new(point(px(x), px(y)), size(px(0.), px(16.)));
+            let origin = resolve(caret, popup, viewport, placement, None);
+            assert_eq!(origin, point(px(217.), px(48.)));
+            assert!(Bounds::new(origin, popup).is_contained_within(&viewport));
+        }
+    }
+
     #[test]
     fn corner_points_never_flip_and_margins_use_current_content_bounds() {
         use gpuio_protocol::placement_geometry::{Config, Corner, Point as WirePoint};

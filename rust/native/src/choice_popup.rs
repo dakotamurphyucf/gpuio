@@ -92,6 +92,18 @@ pub(super) struct Render<'a> {
 }
 
 pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
+    element_within(
+        render,
+        window,
+        crate::window_frame::content_bounds(window).size,
+    )
+}
+
+pub(super) fn element_within(
+    render: Render<'_>,
+    window: &Window,
+    viewport: gpui::Size<gpui::Pixels>,
+) -> Stateful<Div> {
     let Render {
         config,
         appearance,
@@ -127,10 +139,7 @@ pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
     let option_appearance = appearance.clone();
     let list_height = px((count.clamp(1, appearance.max_visible_rows as usize) as f64
         * appearance.row_height) as f32)
-    .min(
-        (crate::window_frame::content_bounds(window).size.height - px(18.) - heading_height)
-            .max(px(1.)),
-    );
+    .min((viewport.height - px(18.) - heading_height).max(px(1.)));
     let list = gpui::uniform_list("options", count, move |range, window, cx| {
         #[cfg(feature = "native-tests")]
         rendered.set(range.len());
@@ -318,10 +327,10 @@ pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
     .h(list_height);
     let outside_state = state.clone();
     let trigger = state.borrow().trigger.clone();
-    let width = (crate::window_frame::content_bounds(window).size.width - px(16.))
+    let width = (viewport.width - px(16.))
         .max(px(1.))
         .min(px(appearance.popup_width as f32));
-    let height = (crate::window_frame::content_bounds(window).size.height - px(16.)).max(px(1.));
+    let height = (viewport.height - px(16.)).max(px(1.));
     let mut popup = div()
         .id("choice-popup")
         .role(if menu {

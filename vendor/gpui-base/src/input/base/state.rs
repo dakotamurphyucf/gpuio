@@ -4086,6 +4086,16 @@ impl<M: InputModeKind> InputBaseState<M> {
         range: &Range<usize>,
         window: &Window,
     ) -> Result<Bounds<Pixels>, BridgeAnchorUnavailable> {
+        self.bridge_anchor_geometry(range, window)
+            .map(|(bounds, _)| bounds)
+    }
+
+    /// The source anchor and its visible editor viewport from the same paint.
+    pub fn bridge_anchor_geometry(
+        &self,
+        range: &Range<usize>,
+        window: &Window,
+    ) -> Result<(Bounds<Pixels>, Bounds<Pixels>), BridgeAnchorUnavailable> {
         use BridgeAnchorUnavailable::{Clipped, Unpainted};
         let layout = self.last_layout.as_ref().ok_or(Unpainted)?;
         if self.masked
@@ -4105,7 +4115,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             && bounds.top() >= clip.top()
             && bounds.bottom() <= clip.bottom()
             && bounds.size.height > px(0.0))
-        .then_some(bounds)
+        .then_some((bounds, clip))
         .ok_or(Clipped)
     }
 

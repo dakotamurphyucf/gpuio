@@ -2,10 +2,15 @@
 use super::{Instance, State};
 use gpui::{App, Bounds, Pixels, Window};
 use gpuio_protocol::{
-    editor_assistance::Context,
     editor_completion::DescribedCandidate,
     editor_document::{Error, Handle},
 };
+
+pub(in crate::host) struct CompletionAnchor {
+    pub revision: i64,
+    pub caret: Bounds<Pixels>,
+    pub viewport: Bounds<Pixels>,
+}
 
 impl Instance {
     pub(in crate::host) fn completion_anchor(
@@ -16,7 +21,7 @@ impl Instance {
         candidates: Option<&[DescribedCandidate]>,
         window: &Window,
         cx: &App,
-    ) -> Result<(Context, Bounds<Pixels>), Error> {
+    ) -> Result<CompletionAnchor, Error> {
         let State::SourceEditor(entity) = &self.state else {
             return Err(Error::StaleView);
         };
@@ -53,9 +58,16 @@ impl Instance {
             return Err(Error::ViewHidden);
         }
         let head = context.selection.head as usize;
-        let caret = editor
-            .bridge_anchor_bounds(&(head..head), window)
+        let (caret, viewport) = editor
+            .bridge_anchor_geometry(&(head..head), window)
             .map_err(|_| Error::ViewHidden)?;
+        let viewport = viewport.intersect(&crate::window_frame::content_bounds(window));
+        if viewport.size.width <= gpui::px(0.)
+            || viewport.size.height <= gpui::px(0.)
+            || !caret.is_contained_within(&viewport)
+        {
+            return Err(Error::ViewHidden);
+        }
         if let Some(candidates) = candidates {
             let mut session = self.route.session.borrow_mut();
             session
@@ -72,6 +84,10 @@ impl Instance {
                     Ok(())
                 })?;
         }
-        Ok((context, caret))
+        Ok(CompletionAnchor {
+            revision: context.revision,
+            caret,
+            viewport,
+        })
     }
 }

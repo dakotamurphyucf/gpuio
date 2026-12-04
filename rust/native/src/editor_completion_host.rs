@@ -1,5 +1,5 @@
 //! Window-local completion interaction. The retained editor owns source edits.
-use super::{View, choice_popup, editor_assistance::Ticket, popup};
+use super::{View, choice_popup, editor::CompletionAnchor, editor_assistance::Ticket, popup};
 use gpui::{
     AnyElement, App, Bounds, Context, IntoElement, Keystroke, Pixels, Window, deferred, px,
 };
@@ -8,7 +8,11 @@ use gpuio_protocol::{
     editor_document::Error,
     v1::{ChoiceAppearance, ChoiceConfig, ChoiceItem, Placement},
 };
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 pub(super) struct Active {
     ticket: Ticket,
@@ -16,6 +20,7 @@ pub(super) struct Active {
     details: Option<Arc<[Option<String>]>>,
     config: Arc<ChoiceConfig>,
     popup: Rc<RefCell<choice_popup::State>>,
+    viewport: Cell<Bounds<Pixels>>,
 }
 
 #[cfg(all(test, feature = "native-image-tests"))]
@@ -40,7 +45,7 @@ impl View {
     ) -> Result<(), Error> {
         if let Some(candidates) = candidates {
             let editor = self.editors.get(&ticket.node).ok_or(Error::StaleView)?;
-            let (_, bounds) = editor.completion_anchor(
+            let anchor = editor.completion_anchor(
                 &ticket.document,
                 ticket.generation,
                 ticket.request,
@@ -72,7 +77,7 @@ impl View {
                         .collect()
                 });
             let mut popup = choice_popup::State::default();
-            popup.trigger.set(bounds);
+            popup.trigger.set(anchor.caret);
             popup.open(&config);
             self.completion = Some(Active {
                 ticket,
@@ -80,6 +85,7 @@ impl View {
                 details,
                 config,
                 popup: Rc::new(RefCell::new(popup)),
+                viewport: Cell::new(anchor.viewport),
             });
             cx.notify();
         } else if self
@@ -100,13 +106,12 @@ impl View {
         active: &Active,
         window: &Window,
         cx: &App,
-    ) -> Option<(i64, Bounds<Pixels>)> {
+    ) -> Option<CompletionAnchor> {
         if !active.popup.borrow().open {
             return None;
         }
         let ticket = &active.ticket;
-        let (context, bounds) = self
-            .editors
+        self.editors
             .get(&ticket.node)?
             .completion_anchor(
                 &ticket.document,
@@ -116,8 +121,7 @@ impl View {
                 window,
                 cx,
             )
-            .ok()?;
-        Some((context.revision, bounds))
+            .ok()
     }
 
     pub(super) fn refresh_completion(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -125,9 +129,11 @@ impl View {
             return;
         };
         match self.completion_position(active, window, cx) {
-            Some((_, bounds)) => {
+            Some(anchor) => {
                 let popup = active.popup.borrow();
-                if popup.trigger.replace(bounds) != bounds {
+                let moved = popup.trigger.replace(anchor.caret) != anchor.caret;
+                let resized = active.viewport.replace(anchor.viewport) != anchor.viewport;
+                if moved || resized {
                     cx.notify();
                 }
             }
@@ -144,7 +150,7 @@ impl View {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let active = self.completion.as_ref()?;
-        let Some((_, bounds)) = self.completion_position(active, window, cx) else {
+        let Some(anchor) = self.completion_position(active, window, cx) else {
             self.completion = None;
             return None;
         };
@@ -161,8 +167,13 @@ impl View {
             max_visible_rows: 6,
             ..Default::default()
         });
-        active.popup.borrow().trigger.set(bounds);
-        let content = choice_popup::element(
+        {
+            let mut popup = active.popup.borrow_mut();
+            popup.trigger.set(anchor.caret);
+            popup.reconcile(&active.config, &appearance, true, anchor.viewport.size);
+        }
+        active.viewport.set(anchor.viewport);
+        let content = choice_popup::element_within(
             choice_popup::Render {
                 config: &active.config,
                 appearance,
@@ -178,6 +189,7 @@ impl View {
                 selected_style: None,
             },
             window,
+            anchor.viewport.size,
         );
         Some(
             deferred(popup::Surface {
@@ -187,6 +199,7 @@ impl View {
                     ..Placement::default()
                 },
                 geometry: None,
+                fit_within: Some(anchor.viewport),
                 content: content.into_any_element(),
             })
             .with_priority(25)
@@ -259,7 +272,7 @@ impl View {
         };
         let position = self.completion_position(active, window, cx);
         let active = self.completion.take().expect("matching offer");
-        if let Some((revision, _)) = position
+        if let Some(anchor) = position
             && let Ok(index) = id.parse::<usize>()
             && let Some(described) = active.candidates.into_iter().nth(index)
             && let Some(editor) = self.editors.get(&ticket.node)
@@ -267,7 +280,7 @@ impl View {
             // Validation failure leaves the document, selection and undo unchanged.
             let candidate = described.candidate;
             let _ = editor.document_edit(
-                revision,
+                anchor.revision,
                 vec![candidate.edit],
                 candidate.selection,
                 window,

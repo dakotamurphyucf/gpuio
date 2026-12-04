@@ -53,6 +53,7 @@ mod diagnostics;
 mod anchor;
 #[path = "editor_completion_editor.rs"]
 mod completion;
+pub(super) use completion::CompletionAnchor;
 #[path = "editor_information_editor.rs"]
 pub(super) mod information;
 
