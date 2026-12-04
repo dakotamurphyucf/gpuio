@@ -2406,11 +2406,13 @@ pub fn run(transport: Arc<Transport>) {
                                         transport
                                             .respond(Event::Failed(pending, ErrorCode::Closed));
                                     }
-                                    transport.respond(Event::Closed(correlation, id));
                                     if let Some(window) = windows.remove(&id) {
                                         let _ = window
                                             .update(cx, |view, window, cx| { drag_drop::cancel(view.id, gpuio_protocol::drag_drop::CancelReason::WindowClosed, window, cx); view.cancel_tree_drag(window, cx); view.close_color_inputs(window, cx); view.close_reveals(); view.sync_otps(&[], window, cx); view.sync_numbers(&[], window, cx); view.sync_sliders(&[], window, cx); view.cancel_split_drag(window, cx); view.close_split_groups(window, cx); view.close_scrollbars(window, cx); view.extensions.clear(); for state in view.canvases.values() { state.borrow_mut().close(window); } view.canvases.clear(); for state in view.charts.values() {state.borrow_mut().close(window);} view.charts.clear(); window.remove_window(); });
                                     }
+                                    // Closed lets the client observe teardown on a different
+                                    // domain. Finish native unmount and window removal first.
+                                    transport.respond(Event::Closed(correlation, id));
                                 }
                                 Err(error) => transport.respond(Event::Failed(correlation, error)),
                             }
