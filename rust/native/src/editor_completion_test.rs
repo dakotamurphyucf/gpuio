@@ -30,6 +30,18 @@ impl Fixture {
         ))
     }
 
+    fn present_described(
+        &mut self,
+        at: &wire::Observation,
+        options: Vec<DescribedCandidate>,
+    ) -> Result<Option<document::Response>, document::Error> {
+        self.assistance(wire::Request::PresentDescribedCompletion(
+            at.view_generation,
+            at.request_id,
+            options,
+        ))
+    }
+
     fn completion_open(&mut self) -> bool {
         self.cx
             .update(|_, cx| self.view.read(cx).completion.is_some())
@@ -156,15 +168,33 @@ fn completion_acceptance_uses_the_atomic_edit_and_keeps_native_focus() {
     assert_eq!(f.state().0, "λ c\n");
 }
 
+fn path_option(range: std::ops::Range<usize>, replacement: &str) -> DescribedCandidate {
+    let caret = (range.start + replacement.len()) as i64;
+    DescribedCandidate {
+        candidate: Candidate {
+            label: replacement.into(),
+            edit: document::Edit {
+                start: range.start as i64,
+                end: range.end as i64,
+                replacement: replacement.into(),
+            },
+            selection: EditorSelection {
+                anchor: caret,
+                head: caret,
+            },
+        },
+        detail: Some("Authorized path".into()),
+    }
+}
+
 #[test]
 fn path_completion_in_a_split_editor_keeps_full_rows_clickable() {
     let source = "(* é 😀 *)\r\nlet origin = \"src/helpe\"\r\n";
-    let replacement = "src/helpers.chatml";
     let start = source.find("src/helpe").unwrap();
     let end = start + "src/helpe".len();
     let mut f = Fixture::new(source);
     let inspector = node(2, 1);
-    f.cx.update(|window, _| window.resize(size(px(690.), px(260.))));
+    f.cx.simulate_resize(size(px(690.), px(260.)));
     f.apply(vec![
         Op::SetStyle(
             node(0, 1),
@@ -206,67 +236,183 @@ fn path_completion_in_a_split_editor_keeps_full_rows_clickable() {
             f.assistance(wire::Request::Configure(wire::Mode::Enabled(Some(7)))),
             Ok(ACK)
         );
-        let current = f.observe_completion();
-        let rows = (0..=last)
-            .map(|index| DescribedCandidate {
-                candidate: Candidate {
-                    label: format!("{replacement} {index}"),
-                    edit: document::Edit {
-                        start: start as i64,
-                        end: end as i64,
-                        replacement: replacement.into(),
-                    },
-                    selection: EditorSelection {
-                        anchor: (start + replacement.len()) as i64,
-                        head: (start + replacement.len()) as i64,
-                    },
-                },
-                detail: Some("Authorized path".into()),
-            })
+        let rows: Vec<_> = (0..=last)
+            .map(|index| path_option(start..end, &format!("src/helpers_{index}.chatml")))
             .collect();
-        assert_eq!(
-            f.assistance(wire::Request::PresentDescribedCompletion(
-                current.view_generation,
-                current.request_id,
-                rows,
-            )),
-            Ok(ACK)
-        );
+        let wanted = &rows[last].candidate.edit.replacement;
+        let current = f.observe_completion();
+        assert_eq!(f.present_described(&current, rows.clone()), Ok(ACK));
         f.paint();
         for _ in 0..last {
             f.keys("down");
         }
-        let (editor, row) = f.cx.update(|_, cx| {
+        let (editor, row, inspector) = f.cx.update(|_, cx| {
             let view = f.view.read(cx);
+            let (active, row, popup) = view
+                .completion
+                .as_ref()
+                .unwrap()
+                .painted_active_row()
+                .unwrap();
+            assert_eq!(active, last.to_string());
+            assert!(row.top() >= popup.top() + px(24.) && row.bottom() <= popup.bottom() - px(1.));
+            let inspector_bounds = view.probes.borrow()[&inspector].bounds;
             (
                 view.editors[&f.node].input_bounds(cx),
-                view.completion
-                    .as_ref()
-                    .unwrap()
-                    .painted_row(&last.to_string())
-                    .unwrap(),
+                row,
+                inspector_bounds,
             )
         });
         assert!(
-            row.is_contained_within(&editor),
+            row.is_contained_within(&editor) && row.right() <= inspector.left(),
             "painted row {row:?} extends into the Inspector outside {editor:?}"
         );
         assert_eq!(row.size.height, px(26.));
         if last == 0 {
             assert!(row.size.width >= px(320.));
+            let state = f.state();
+            let sibling_point = point(inspector.left() + px(6.), row.center().y);
+            assert!(inspector.contains(&sibling_point));
+            f.cx.simulate_click(sibling_point, gpui::Modifiers::default());
+            f.paint();
+            assert!(!f.completion_open());
+            assert_eq!(f.state(), state);
+            f.activate();
+            let current = f.observe_completion();
+            assert_eq!(f.present_described(&current, rows.clone()), Ok(ACK));
+            f.paint();
         } else {
             assert!(row.size.width > px(145.) && row.size.width < px(235.));
         }
+        let row = f.cx.update(|_, cx| {
+            let view = f.view.read(cx);
+            view.completion
+                .as_ref()
+                .unwrap()
+                .painted_active_row()
+                .unwrap()
+                .1
+        });
         f.cx.simulate_click(row.center(), gpui::Modifiers::default());
         f.paint();
         assert!(!f.completion_open());
-        assert_eq!(f.state().0, source.replacen("src/helpe", replacement, 1));
-        let caret = start + replacement.len();
+        assert_eq!(f.state().0, source.replacen("src/helpe", wanted, 1));
+        let caret = start + wanted.len();
         assert_eq!(f.state().1, (caret, caret));
         f.edit(|state, window, cx| assert!(state.focus_handle(cx).is_focused(window)));
         f.keys(undo);
         assert_eq!((f.state().0, f.state().1), (source.into(), (end, end)));
     }
+}
+
+#[test]
+fn completion_retires_when_a_nested_clip_cannot_show_a_full_row() {
+    let source = "src/helpe";
+    let mut f = Fixture::new(source);
+    let clip = node(2, 1);
+    let viewport_style = |height| {
+        vec![
+            Style::Width(Length::Px(340.)),
+            Style::Height(Length::Px(height)),
+            Style::Fields(vec![
+                Field::Display(1),
+                Field::Direction(1),
+                Field::OverflowY(3),
+            ]),
+        ]
+    };
+    f.apply(vec![
+        Op::Create(clip, Kind::Container, "".into(), None),
+        Op::SetStyle(clip, viewport_style(50.)),
+        Op::Splice(node(0, 1), 0, 1, vec![clip]),
+        Op::Splice(clip, 0, 0, vec![f.node]),
+        Op::SetStyle(
+            f.node,
+            vec![
+                Style::Width(Length::Px(340.)),
+                Style::Height(Length::Px(155.)),
+                Style::Shrink(0.),
+            ],
+        ),
+    ]);
+    f.activate();
+    let end = source.len();
+    f.edit(|state, _, cx| assert!(state.bridge_select(end, end, cx)));
+    f.paint();
+    assert_eq!(
+        f.assistance(wire::Request::Configure(wire::Mode::Enabled(Some(7)))),
+        Ok(ACK)
+    );
+    let candidate = path_option(0..end, "src/helpers.chatml");
+    let before = f.state();
+    let current = f.observe_completion();
+    assert_eq!(
+        f.present_described(&current, vec![candidate.clone()]),
+        Err(document::Error::ViewHidden)
+    );
+    assert!(!f.completion_open());
+    assert_eq!(f.state(), before);
+    // A plain row needs no descriptive heading and still fits this viewport.
+    assert_eq!(
+        f.present(&current, vec![candidate.candidate.clone()]),
+        Ok(ACK)
+    );
+    f.paint();
+    f.cx.update(|_, cx| {
+        let view = f.view.read(cx);
+        let (_, row, popup) = view
+            .completion
+            .as_ref()
+            .unwrap()
+            .painted_active_row()
+            .unwrap();
+        assert_eq!(row.size.height, px(26.));
+        assert!(row.bottom() <= popup.bottom() - px(1.));
+        assert!(row.is_contained_within(&view.probes.borrow()[&clip].bounds));
+    });
+    f.keys("escape");
+
+    f.apply(vec![Op::SetStyle(clip, viewport_style(108.))]);
+    f.paint();
+    let current = f.observe_completion();
+    assert_eq!(
+        f.present_described(&current, vec![candidate.clone()]),
+        Ok(ACK)
+    );
+    f.paint();
+    f.cx.update(|window, cx| {
+        let view = f.view.read(cx);
+        let handle = &view.scrolls[&clip].handle;
+        handle.set_offset(point(px(0.), px(-36.)));
+        assert_eq!(handle.offset().y, px(-36.));
+        window.refresh();
+    });
+    f.paint();
+    assert!(!f.completion_open());
+    assert_eq!(f.state(), before);
+
+    f.cx.update(|window, cx| {
+        f.view.read(cx).scrolls[&clip]
+            .handle
+            .set_offset(Default::default());
+        window.refresh();
+    });
+    f.paint();
+    let current = f.observe_completion();
+    assert_eq!(f.present_described(&current, vec![candidate]), Ok(ACK));
+    f.paint();
+    f.apply(vec![Op::SetStyle(clip, viewport_style(50.))]);
+    f.paint();
+    assert!(!f.completion_open());
+    assert_eq!(f.state(), before);
+    // The completion no longer intercepts Tab or Enter, including after reflow.
+    f.cx.update(|window, cx| {
+        f.view.update(cx, |view, cx| {
+            assert!(!view.completion_key(&gpui::Keystroke::parse("tab").unwrap(), window, cx));
+        });
+    });
+    f.keys("enter");
+    assert_eq!(f.state().0, "src/helpe\n");
 }
 
 #[test]

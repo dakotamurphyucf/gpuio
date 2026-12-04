@@ -1,10 +1,8 @@
 //! Exact completion admission and caret sampling on the native source entity.
 use super::{Instance, State};
-use gpui::{App, Bounds, Pixels, Window};
-use gpuio_protocol::{
-    editor_completion::DescribedCandidate,
-    editor_document::{Error, Handle},
-};
+use crate::host::editor_assistance::Ticket;
+use gpui::{App, Bounds, Pixels, Size, Window};
+use gpuio_protocol::{editor_completion::DescribedCandidate, editor_document::Error};
 
 pub(in crate::host) struct CompletionAnchor {
     pub revision: i64,
@@ -12,19 +10,27 @@ pub(in crate::host) struct CompletionAnchor {
     pub viewport: Bounds<Pixels>,
 }
 
+fn caret_visible(caret: Bounds<Pixels>, viewport: Bounds<Pixels>) -> bool {
+    caret.left() >= viewport.left()
+        && caret.left() < viewport.right()
+        && caret.right() <= viewport.right()
+        && caret.top() >= viewport.top()
+        && caret.bottom() <= viewport.bottom()
+}
+
 impl Instance {
     pub(in crate::host) fn completion_anchor(
         &self,
-        handle: &Handle,
-        generation: i64,
-        request: i64,
+        ticket: &Ticket,
         candidates: Option<&[DescribedCandidate]>,
+        minimum_viewport: Size<Pixels>,
         window: &Window,
         cx: &App,
     ) -> Result<CompletionAnchor, Error> {
         let State::SourceEditor(entity) = &self.state else {
             return Err(Error::StaleView);
         };
+        let handle = &ticket.document;
         if self.document.as_deref() != Some(handle) {
             return Err(Error::StaleView);
         }
@@ -44,7 +50,7 @@ impl Instance {
             .borrow()
             .editor_documents
             .assistance_state(handle, attachment)?
-            .is_current(generation, request, &context);
+            .is_current(ticket.generation, ticket.request, &context);
         if !current {
             return Err(Error::StaleRequest);
         }
@@ -62,9 +68,9 @@ impl Instance {
             .bridge_anchor_geometry(&(head..head), window)
             .map_err(|_| Error::ViewHidden)?;
         let viewport = viewport.intersect(&crate::window_frame::content_bounds(window));
-        if viewport.size.width <= gpui::px(0.)
-            || viewport.size.height <= gpui::px(0.)
-            || !caret.is_contained_within(&viewport)
+        if viewport.size.width < minimum_viewport.width
+            || viewport.size.height < minimum_viewport.height
+            || !caret_visible(caret, viewport)
         {
             return Err(Error::ViewHidden);
         }
@@ -73,7 +79,7 @@ impl Instance {
             session
                 .editor_documents
                 .assistance(handle, attachment)?
-                .with_current(generation, request, |_| {
+                .with_current(ticket.generation, ticket.request, |_| {
                     for described in candidates {
                         let edit = &described.candidate.edit;
                         let range = edit.start as usize..edit.end as usize;
@@ -89,5 +95,20 @@ impl Instance {
             caret,
             viewport,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px, size};
+
+    #[test]
+    fn a_complete_caret_can_touch_the_bottom_but_must_start_inside_the_right_edge() {
+        let viewport = Bounds::new(point(px(12.), px(20.)), size(px(240.), px(80.)));
+        let caret = |x, y| Bounds::new(point(px(x), px(y)), size(px(0.), px(17.)));
+        assert!(caret_visible(caret(12., 83.), viewport));
+        assert!(!caret_visible(caret(12., 84.), viewport));
+        assert!(!caret_visible(caret(252., 83.), viewport));
     }
 }

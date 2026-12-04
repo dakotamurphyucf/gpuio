@@ -14,6 +14,8 @@ use std::{
     sync::Arc,
 };
 
+const ROW_HEIGHT: Pixels = px(26.);
+
 pub(super) struct Active {
     ticket: Ticket,
     candidates: Vec<DescribedCandidate>,
@@ -33,6 +35,15 @@ impl Active {
             .get(id)
             .map(|probe| probe.bounds)
     }
+
+    pub(in crate::host) fn painted_active_row(
+        &self,
+    ) -> Option<(String, Bounds<Pixels>, Bounds<Pixels>)> {
+        let popup = self.popup.borrow();
+        let id = popup.navigation.active.as_ref()?;
+        let row = popup.option_probes.borrow().get(id)?.bounds;
+        Some((id.clone(), row, popup.popup_bounds.get()))
+    }
 }
 
 impl View {
@@ -45,11 +56,13 @@ impl View {
     ) -> Result<(), Error> {
         if let Some(candidates) = candidates {
             let editor = self.editors.get(&ticket.node).ok_or(Error::StaleView)?;
+            let described = candidates
+                .iter()
+                .any(|candidate| candidate.detail.is_some());
             let anchor = editor.completion_anchor(
-                &ticket.document,
-                ticket.generation,
-                ticket.request,
+                &ticket,
                 Some(&candidates),
+                choice_popup::minimum_row_viewport(ROW_HEIGHT, described),
                 window,
                 cx,
             )?;
@@ -67,15 +80,12 @@ impl View {
                 selected: None,
                 disabled: false,
             });
-            let details = candidates
-                .iter()
-                .any(|candidate| candidate.detail.is_some())
-                .then(|| {
-                    candidates
-                        .iter()
-                        .map(|candidate| candidate.detail.clone())
-                        .collect()
-                });
+            let details = described.then(|| {
+                candidates
+                    .iter()
+                    .map(|candidate| candidate.detail.clone())
+                    .collect()
+            });
             let mut popup = choice_popup::State::default();
             popup.trigger.set(anchor.caret);
             popup.open(&config);
@@ -114,10 +124,9 @@ impl View {
         self.editors
             .get(&ticket.node)?
             .completion_anchor(
-                &ticket.document,
-                ticket.generation,
-                ticket.request,
+                ticket,
                 None,
+                choice_popup::minimum_row_viewport(ROW_HEIGHT, active.details.is_some()),
                 window,
                 cx,
             )
@@ -163,7 +172,7 @@ impl View {
         });
         let appearance = Arc::new(ChoiceAppearance {
             popup_width: if active.details.is_some() { 330. } else { 272. },
-            row_height: 26.,
+            row_height: ROW_HEIGHT.into(),
             max_visible_rows: 6,
             ..Default::default()
         });

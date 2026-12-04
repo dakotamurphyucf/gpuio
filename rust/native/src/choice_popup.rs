@@ -3,8 +3,8 @@
 use super::choice;
 use gpui::canvas;
 use gpui::{
-    App, Bounds, Div, EntityId, FocusHandle, Pixels, Stateful, UniformListScrollHandle, Window,
-    div, prelude::*, px, relative, rgba,
+    App, Bounds, Div, EntityId, FocusHandle, Pixels, Size, Stateful, UniformListScrollHandle,
+    Window, div, prelude::*, px, relative, rgba, size,
 };
 use gpuio_protocol::v1::*;
 use std::{
@@ -12,6 +12,31 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+
+const FIT_MARGINS: Pixels = px(16.);
+const POPUP_BORDERS: Pixels = px(2.);
+const HEADING_HEIGHT: Pixels = px(23.);
+const OPTION_PADDING: Pixels = px(8.);
+const DETAIL_GAP: Pixels = px(8.);
+const DETAIL_FRACTION: f32 = 0.42;
+const MINIMUM_LABEL_WIDTH: Pixels = px(32.);
+
+fn heading_height(described: bool) -> Pixels {
+    if described { HEADING_HEIGHT } else { px(0.) }
+}
+
+pub(super) fn minimum_row_viewport(row_height: Pixels, described: bool) -> Size<Pixels> {
+    // Reserve label space even when a long detail occupies its full allowed width.
+    let option_content = if described {
+        (MINIMUM_LABEL_WIDTH + DETAIL_GAP) * (1. - DETAIL_FRACTION).recip()
+    } else {
+        MINIMUM_LABEL_WIDTH
+    };
+    size(
+        FIT_MARGINS + POPUP_BORDERS + OPTION_PADDING * 2. + option_content,
+        FIT_MARGINS + POPUP_BORDERS + heading_height(described) + row_height,
+    )
+}
 
 #[derive(Default)]
 pub(super) struct State {
@@ -133,13 +158,13 @@ pub(super) fn element_within(
     let scroll = state.borrow().scroll.clone();
     let count = config.items.len();
     let has_heading = details.is_some();
-    let heading_height = if has_heading { px(23.) } else { px(0.) };
+    let heading_height = heading_height(has_heading);
     #[cfg(feature = "native-tests")]
     let rendered = state.borrow().rendered_options.clone();
     let option_appearance = appearance.clone();
     let list_height = px((count.clamp(1, appearance.max_visible_rows as usize) as f64
         * appearance.row_height) as f32)
-    .min((viewport.height - px(18.) - heading_height).max(px(1.)));
+    .min((viewport.height - FIT_MARGINS - POPUP_BORDERS - heading_height).max(px(1.)));
     let list = gpui::uniform_list("options", count, move |range, window, cx| {
         #[cfg(feature = "native-tests")]
         rendered.set(range.len());
@@ -151,7 +176,7 @@ pub(super) fn element_within(
                 let mut row = div()
                     .id(gpui::SharedString::from(item.id.clone()))
                     .h(px(option_appearance.row_height as f32))
-                    .px(px(8.))
+                    .px(OPTION_PADDING)
                     .flex()
                     .items_center()
                     .overflow_hidden()
@@ -217,7 +242,7 @@ pub(super) fn element_within(
                 let detail = details.as_ref().and_then(|rows| rows.get(index)?.as_ref());
                 row = if let Some(detail) = detail {
                     row.aria_description(detail.clone())
-                        .gap(px(8.))
+                        .gap(DETAIL_GAP)
                         .child(
                             div()
                                 .flex_1()
@@ -229,7 +254,7 @@ pub(super) fn element_within(
                         )
                         .child(
                             div()
-                                .max_w(relative(0.42))
+                                .max_w(relative(DETAIL_FRACTION))
                                 .min_w_0()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -327,10 +352,10 @@ pub(super) fn element_within(
     .h(list_height);
     let outside_state = state.clone();
     let trigger = state.borrow().trigger.clone();
-    let width = (viewport.width - px(16.))
+    let width = (viewport.width - FIT_MARGINS)
         .max(px(1.))
         .min(px(appearance.popup_width as f32));
-    let height = (viewport.height - px(16.)).max(px(1.));
+    let height = (viewport.height - FIT_MARGINS).max(px(1.));
     let mut popup = div()
         .id("choice-popup")
         .role(if menu {
