@@ -18,6 +18,8 @@ pub(super) struct Input {
     bounds: Bounds<Pixels>,
     capture: Option<HitboxId>,
     pub token: Rc<()>,
+    #[cfg(all(target_os = "macos", feature = "native-tests"))]
+    painted_pointer: Option<(Rc<()>, Hitbox)>,
     pub selected: Option<Selection>,
     pub selected_index: Option<usize>,
     hover: Option<usize>,
@@ -37,6 +39,8 @@ impl Input {
             bounds: Bounds::default(),
             capture: None,
             token: Rc::new(()),
+            #[cfg(all(target_os = "macos", feature = "native-tests"))]
+            painted_pointer: None,
             selected: None,
             selected_index: None,
             hover: None,
@@ -57,6 +61,13 @@ impl State {
     #[cfg(all(target_os = "macos", feature = "native-tests"))]
     pub(in crate::host) fn pointer_ready(&self, window: &Window) -> bool {
         self.input_allowed(window, true)
+    }
+    #[cfg(all(target_os = "macos", feature = "native-tests"))]
+    pub(in crate::host) fn painted_pointer(&self) -> Option<(&Hitbox, bool)> {
+        self.input
+            .painted_pointer
+            .as_ref()
+            .map(|(token, hitbox)| (hitbox, Rc::ptr_eq(token, &self.input.token)))
     }
     pub(in crate::host) fn chart_focused(&self, window: &Window) -> bool {
         self.input.focus.is_focused(window)
@@ -374,6 +385,11 @@ pub(super) fn paint(state: &Shared, hitbox: Option<Hitbox>, window: &mut Window)
         focus.is_focused(window),
         bounds,
     );
+    #[cfg(all(target_os = "macos", feature = "native-tests"))]
+    {
+        // Capture the exact token and hitbox installed with the mouse callbacks.
+        state.borrow_mut().input.painted_pointer = hitbox.clone().map(|hit| (token.clone(), hit));
+    }
     let Some(hitbox) = hitbox else {
         return;
     };
