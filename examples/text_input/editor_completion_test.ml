@@ -34,7 +34,22 @@ let batch =
   |> Or_error.ok_exn
 ;;
 
-let serve clock owner =
+(* Building the example also checks the original public module signature. *)
+module Caret_completion : sig
+  val present
+    :  Document.t
+    -> if_current:Document.Assistance.Request.t
+    -> Value.Batch.t
+    -> (Document.Completion.Offer.t, Document.Error.t) result E.t
+end =
+  Document.Completion
+
+let serve clock owner ~with_strip =
+  let present =
+    if with_strip
+    then Document.Completion.present_with_placement owner ~placement:Caret_or_editor_strip
+    else Caret_completion.present owner
+  in
   let rec await_placement () =
     let view = await (ok (Document.Changes.resnapshot owner)) in
     if Option.is_none (Retained_document_test.attachment view)
@@ -57,9 +72,7 @@ let serve clock owner =
        | Explicit ->
          print_endline "GPUIO_COMPLETION_REQUEST";
          Eio.Time.Mono.sleep clock 0.35;
-         let result =
-           await (Document.Completion.present owner ~if_current:request batch)
-         in
+         let result = await (present ~if_current:request batch) in
          (match result with
           | Ok _ -> print_endline "GPUIO_COMPLETION_PRESENTED"
           | Error error ->
@@ -77,10 +90,15 @@ let serve clock owner =
   loop ()
 ;;
 
-let run () =
+let run ~with_strip () =
   App.run (fun env app ->
     let clock = Eio.Stdenv.mono_clock env in
     let opened = B.Expert.Var.create None in
+    let source =
+      if with_strip
+      then source ^ String.concat (List.init 32 ~f:(fun _ -> "(* scroll witness *)\n"))
+      else source
+    in
     let configuration =
       Gpuio.Text_input.Config.create
         ~mode:Source_code
@@ -103,7 +121,7 @@ let run () =
                 ignore
                   (Scope.start
                      (App.Window.scope window)
-                     ~f:(fun () -> serve clock owner)
+                     ~f:(fun () -> serve clock owner ~with_strip)
                      ~on_result:(fun result ->
                        E.of_thunk (fun () -> Or_error.ok_exn result))
                    |> Or_error.ok_exn

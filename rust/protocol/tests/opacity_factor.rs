@@ -81,8 +81,8 @@ fn factor_requires_matching_host() {
     assert_eq!(CAP_OPACITY_FACTOR, 1_i64 << 51);
     assert_eq!(CAPABILITIES, i64::MAX);
     for (required, expected) in [
-        (CAP_OPACITY_FACTOR, "0008fc0000000000000800"),
-        (CAPABILITIES, "0008fcffffffffffffff7f"),
+        (CAP_OPACITY_FACTOR, "000bfc0000000000000800"),
+        (CAPABILITIES, "000bfcffffffffffffff7f"),
     ] {
         let hello = Message::Hello(VERSION, required);
         let bytes = encode(&hello);

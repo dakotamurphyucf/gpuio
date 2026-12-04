@@ -121,6 +121,12 @@ must be UTF-8 boundaries outside a CRLF pair. Native shaping determines how
 a glyph cluster is painted.
 
 `Highlight.Spans.create` sorts up to 4,096 disjoint spans within one layer.
+If the lexical layer is already available when opening the source, pass it as
+`~initial_lexical` to `Gpuio_eio.Editor_document.open_document`. Native validates
+it against the supplied text before admitting the document. Its first editor
+attachment applies the layer before painting. A reload before attachment
+discards the initial layer.
+
 Pass the complete layer to `Gpuio_eio.Editor_document.set_highlights` using
 the same snapshot as `~if_current`. Submit `Highlight.Spans.empty` to clear
 that layer. Semantic foreground wins where it overlaps lexical foreground.
@@ -134,13 +140,15 @@ layer preserves the other. A source revision advance, including IME input,
 undo, redo, or same-text reload, retires both layers. Active composition
 rejects new spans. Selection, save acknowledgement, and hiding a retained
 attachment preserve spans. A remounted editor has a new lease and starts
-with no spans. Resnapshot before applying results to it. A hidden retained,
-read-only, or disabled editor can accept presentation updates.
+with the retained lexical layer of its exact committed revision. Semantic
+spans and any lexical layer invalidated by composition are dropped. Resnapshot
+before applying results to the new attachment. A hidden retained, read-only,
+or disabled editor can accept presentation updates.
 
-Only the attached view holds foreground spans. At full capacity each layer
-holds 48 KiB of native span data inside the mounted editor budget. The
-request carries no source text and respects the bridge envelope. Revision
-notifications and detached drafts carry no highlighting payload.
+At full capacity each layer holds 48 KiB of native span data. The semantic
+layer uses the mounted editor budget. The lexical layer transfers with the
+exact committed draft and uses the retained-document reservation when detached.
+The layer-update request and revision notifications carry no source text.
 
 ## Save and reload
 
@@ -174,6 +182,7 @@ counters, attached window/node generations and source selections.
 | Encoded value | Maximum bytes |
 | --- | ---: |
 | Open request | 262,669 |
+| Open request with lexical spans | 324,112 |
 | Reload request | 262,696 |
 | Attached snapshot response | 262,755 |
 | Save preparation response | 262,705 |
@@ -182,9 +191,10 @@ The 1,048,576-byte bridge envelope accommodates each value with room for
 correlation and batch metadata. Each request or response carries at most one
 full source. Existing live-editor limits include 2 MiB of history, an 8 MiB
 reservation per mounted editor, 64 MiB per window and 256 MiB per session.
-The retained registry reserves a further 1 MiB per open document
+The retained registry reserves a further 1 MiB plus 48 KiB per open document
 within the shared session budget, up to 32 open documents. This covers the
-detached draft, persisted checkpoint, pending capture and transfer scratch.
+detached draft and lexical layer, persisted checkpoint, pending capture and
+transfer scratch.
 
 The native document registry and public view API are exercised by the source
 editor example's `--retained-document-self-test`. The native harness's
@@ -307,22 +317,48 @@ retires the previous diagnostic detail.
 A completion candidate carries a nonempty single-line label, one
 `Editor_document.Edit.t` in the observed source's UTF-8 byte coordinates, and a
 directed selection in the resulting source. Build the candidate and its batch
-with `Gpuio.Editor_completion`. A batch preserves order and accepts up to 32
-candidates, 256 bytes per label, 16 KiB per replacement, and 64 KiB of combined
-label and replacement bytes.
+with `Gpuio.Editor_completion`. Use `Candidate.create_with_detail` to attach a
+single-line UTF-8 description, up to 128 bytes. The completion row presents the
+label and describes the optional detail to assistive technologies. A batch
+preserves order and accepts up to 32 candidates, 256 bytes per label, 16 KiB per
+replacement, and 64 KiB of combined label, detail and replacement bytes.
+`Candidate.create` retains its original signature and plain offers retain their
+original payload. Described offers use operation 12, introduced in [bridge epoch 9](bridge-v1.md#exact-version-boundary).
+Install the matching
+OCaml and native libraries together.
 
 `Gpuio_eio.Editor_document.Completion.present` uses the exact current assistance
 request and a caret from a completed native paint. The retained view must be
-focused, visible and editable, with no marked input. Native checks candidate
-ranges against the original source without copying the document. Showing a
-list leaves editor focus, selection, text and undo intact.
+focused, visible and editable, with no marked input. The list fits inside the
+editor's visible text viewport and needs room for at least one full, usable
+candidate row. Native checks candidate ranges against the original source
+without copying the document. Showing a list leaves editor focus, selection,
+text and undo intact.
 
-Up and Down move the list highlight, Return accepts its current row, and
-Escape dismisses. A pointer can accept a row while focus stays in the editor.
+Call `Completion.present_with_placement` with `Caret_or_editor_strip` to use
+the same list at the upper trailing edge of the editor's visible text viewport
+when the caret has scrolled out of view. The viewport must still come from a
+current paint and fit a full candidate row. Presenting the list does not scroll
+the source or move the caret.
+
+For an application-styled list, create a `Completion.Appearance` from a
+`Choice.Appearance` and use `Completion.present_with_appearance`. The heading
+names the list to assistive technologies. Option highlight uses the choice's
+`Focused` appearance. An optional registered SVG decorates the heading
+without adding a focus stop. The editor keeps the full row description
+available to assistive technologies when the visual detail needs ellipsis.
+The bounded inset and maximum height participate in the same complete-row
+fit check on both placement paths. Existing completion entry points keep
+their appearance.
+
+Up and Down move the list highlight. Plain Tab and Return accept its current
+eligible row. Escape dismisses. A pointer can accept a row while focus stays in
+the editor. Modified Tab follows the native editor routing.
 `Completion.Offer.dismiss` dismisses only its exact offer. Native retires the
 list when its attachment, revision, selection, eligibility or request changes,
-or when its anchor is no longer available. Normal editor keys and input-method
-handling resume as soon as the offer retires.
+when its anchor is no longer available, or when resize or scrolling leaves
+insufficient room for a full row. Normal editor keys and input-method handling
+resume as soon as the offer retires.
 
 Acceptance rechecks the native context and applies one edit through the
 retained document's guarded edit path. The requested selection is validated
@@ -332,12 +368,17 @@ source change. Candidate generation and file access belong to the caller.
 
 Run the text input example with `--retained-completion`. Place the caret after
 the first line's `c` and press Command–Shift–J (Control–Shift–J on Linux) to try
-the delayed candidates.
+the delayed candidates. In `--retained-completion-strip` mode, scroll the same
+caret out of view while keeping editor focus, then use the same shortcut.
 
 ## Passive hover and signature help
 
 `Gpuio.Editor_information.Hover.create` accepts up to 4,096 bytes of plain
-UTF-8 text. A signature has a single-line label of up to 1,024 bytes, optional
+UTF-8 text. `Hover.create_styled` accepts up to 8,192 UTF-8 bytes and 256
+ordered UTF-8 foreground runs from `Gpuio.Text_content` resolved against the
+supplied theme. Its passive card wraps within the visible editor viewport and
+can scroll long content. Accessibility exposes the exact underlying text.
+A signature has a single-line label of up to 1,024 bytes, optional
 plain documentation of up to 4,096 bytes, and at most 16 ordered nonempty
 parameter spans. Parameter endpoints are UTF-8 byte boundaries in the label.
 `Signatures.create` admits up to eight signatures with an active signature and
@@ -356,11 +397,15 @@ retires, and returning to the original position requires a fresh observation.
 
 `Assistance.trigger_at_pointer` starts a pointer observation on a focused,
 painted source view. It resolves an original byte position without reading the
-source into the application. For that pointer episode, a changed byte produces
-`At_pointer`; leaving the source produces `Pointer_left`. Changing native input
-context or requesting a regular observation ends the episode. The consumer can
-start a new pointer episode explicitly. Composition retires old offers and makes
-new information unavailable until native input is eligible again.
+source into the application. A hover reply must still match the hit-tested
+byte. When its range includes that byte, the same offer stays visible over its
+source range, the painted panel, and the short gap between their facing edges.
+Resizing or scrolling checks the region again against the latest visible paint.
+Moving to other source text produces `At_pointer`, and leaving the region
+without entering source produces `Pointer_left`. Neither changes editor focus
+or selection. Changing native input context or requesting a regular observation
+ends the episode. The consumer can start a new pointer episode explicitly.
+Composition retires old offers until native input is eligible again.
 
 The [public native sample](../../examples/text_input/editor_information_test.md)
 uses `--retained-information` to show both kinds of card with delayed replies.

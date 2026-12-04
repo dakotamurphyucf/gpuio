@@ -1080,6 +1080,7 @@ impl View {
                 .surface(id, state.borrow().panels[depth].clone());
             base = base.child(
                 deferred(super::popup::Surface {
+                    fit_within: None,
                     geometry: node.placement_geometry.map(|geometry| {
                         if depth == 0 {
                             geometry

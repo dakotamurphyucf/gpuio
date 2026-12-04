@@ -1,6 +1,6 @@
 //! Paint and lifetime observations for one retained editor.
 use super::{Instance, Route, State};
-use gpui::{App, Focusable, Window};
+use gpui::{App, Bounds, Focusable, Pixels, Window};
 use gpui_base::input::{BridgeAnchorUnavailable, InputBaseState, InputModeKind};
 use gpuio_protocol::{
     editor_anchor::{Observation, Query, Request, Response, Scope, Target, Unavailable},
@@ -29,6 +29,17 @@ impl Route {
         window: &Window,
         cx: &App,
     ) -> Result<Observation, Error> {
+        self.sample_anchor_with_viewport(state, query, window, cx)
+            .map(|(observation, _)| observation)
+    }
+
+    pub(super) fn sample_anchor_with_viewport<M: InputModeKind>(
+        &self,
+        state: &InputBaseState<M>,
+        query: Query,
+        window: &Window,
+        cx: &App,
+    ) -> Result<(Observation, Option<Bounds<Pixels>>), Error> {
         use Observation::Unavailable as Missing;
         if state.bridge_revision() != query.scope.revision() {
             return Err(Error::StaleRevision);
@@ -36,7 +47,7 @@ impl Route {
         // The marked string is an input-method preview. Its offsets do
         // not attest original source range boundaries.
         if state.bridge_composition().is_some() {
-            return Ok(Missing(Unavailable::Composing));
+            return Ok((Missing(Unavailable::Composing), None));
         }
         let range = match query.target {
             Target::Caret => {
@@ -59,22 +70,26 @@ impl Route {
             return Err(Error::InvalidRange);
         }
         if state.presentation().is_disabled() {
-            return Ok(Missing(Unavailable::Disabled));
+            return Ok((Missing(Unavailable::Disabled), None));
         }
         if !self.gate.borrow().eligible(self.node) {
-            return Ok(Missing(Unavailable::Hidden));
+            return Ok((Missing(Unavailable::Hidden), None));
         }
         let focus = state.focus_handle(cx);
         if !focus.is_rendered(window) {
-            return Ok(Missing(Unavailable::Unpainted));
+            return Ok((Missing(Unavailable::Unpainted), None));
         }
         if !window.is_window_active() || !focus.is_focused(window) {
-            return Ok(Missing(Unavailable::Unfocused));
+            return Ok((Missing(Unavailable::Unfocused), None));
         }
-        let bounds = match state.bridge_anchor_bounds(&range, window) {
+        let (bounds, viewport) = match state.bridge_anchor_geometry(&range, window) {
             Ok(bounds) => bounds,
-            Err(BridgeAnchorUnavailable::Unpainted) => return Ok(Missing(Unavailable::Unpainted)),
-            Err(BridgeAnchorUnavailable::Clipped) => return Ok(Missing(Unavailable::Clipped)),
+            Err(BridgeAnchorUnavailable::Unpainted) => {
+                return Ok((Missing(Unavailable::Unpainted), None));
+            }
+            Err(BridgeAnchorUnavailable::Clipped) => {
+                return Ok((Missing(Unavailable::Clipped), None));
+            }
         };
         let snapshot = Snapshot {
             revision: state.bridge_revision(),
@@ -92,7 +107,7 @@ impl Route {
         );
         value
             .is_valid_for(query)
-            .then_some(value)
+            .then_some((value, Some(viewport)))
             .ok_or(Error::NativeFailure)
     }
 

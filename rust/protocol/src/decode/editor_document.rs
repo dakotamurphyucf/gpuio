@@ -234,11 +234,21 @@ impl Decoder<'_> {
         Ok(entries)
     }
 
+    fn editor_completion_line(&mut self, limit: usize) -> Result<String, DecodeError> {
+        let text = self.bounded_text(limit)?;
+        if text.is_empty() || text.bytes().any(|byte| byte < 32) {
+            return Err(DecodeError::Malformed);
+        }
+        Ok(text)
+    }
+
     fn editor_completions(
         &mut self,
-    ) -> Result<Vec<crate::editor_completion::Candidate>, DecodeError> {
+        described: bool,
+    ) -> Result<Vec<crate::editor_completion::DescribedCandidate>, DecodeError> {
         use crate::editor_completion::{
-            Candidate, MAX_CANDIDATES, MAX_LABEL_BYTES, MAX_PAYLOAD_BYTES, MAX_REPLACEMENT_BYTES,
+            Candidate, DescribedCandidate, MAX_CANDIDATES, MAX_DETAIL_BYTES, MAX_LABEL_BYTES,
+            MAX_PAYLOAD_BYTES, MAX_REPLACEMENT_BYTES,
         };
         let count = self.count(MAX_CANDIDATES)?;
         if count == 0 {
@@ -247,10 +257,7 @@ impl Decoder<'_> {
         let mut candidates = Vec::with_capacity(count);
         let mut remaining = MAX_PAYLOAD_BYTES;
         for _ in 0..count {
-            let label = self.bounded_text(remaining.min(MAX_LABEL_BYTES))?;
-            if label.is_empty() || label.bytes().any(|byte| byte < 32) {
-                return Err(DecodeError::Malformed);
-            }
+            let label = self.editor_completion_line(remaining.min(MAX_LABEL_BYTES))?;
             remaining -= label.len();
             let range = self.editor_source_range()?;
             let replacement = self.bounded_text(remaining.min(MAX_REPLACEMENT_BYTES))?;
@@ -258,7 +265,7 @@ impl Decoder<'_> {
                 return Err(DecodeError::Malformed);
             }
             remaining -= replacement.len();
-            candidates.push(Candidate {
+            let candidate = Candidate {
                 label,
                 edit: Edit {
                     start: range.start,
@@ -266,7 +273,16 @@ impl Decoder<'_> {
                     replacement,
                 },
                 selection: self.editor_selection()?,
-            });
+            };
+            let detail = if described {
+                self.option(|decoder| {
+                    decoder.editor_completion_line(remaining.min(MAX_DETAIL_BYTES))
+                })?
+            } else {
+                None
+            };
+            remaining -= detail.as_ref().map_or(0, String::len);
+            candidates.push(DescribedCandidate { candidate, detail });
         }
         Ok(candidates)
     }
@@ -281,8 +297,9 @@ impl Decoder<'_> {
 
     fn editor_information(&mut self) -> Result<crate::editor_information::Content, DecodeError> {
         use crate::editor_information::{
-            Content, MAX_DOCUMENTATION_BYTES, MAX_HOVER_BYTES, MAX_LABEL_BYTES, MAX_PARAMETERS,
-            MAX_PAYLOAD_BYTES, MAX_SIGNATURES, Parameter, Signature, Signatures,
+            Content, MAX_DOCUMENTATION_BYTES, MAX_HOVER_BYTES, MAX_HOVER_SPANS, MAX_LABEL_BYTES,
+            MAX_PARAMETERS, MAX_PAYLOAD_BYTES, MAX_SIGNATURES, MAX_STYLED_HOVER_BYTES, Parameter,
+            Signature, Signatures,
         };
         let signatures = match self.tag()? {
             0 => {
@@ -291,6 +308,14 @@ impl Decoder<'_> {
                 ));
             }
             1 => self.count(MAX_SIGNATURES)?,
+            2 => {
+                let content =
+                    self.text_content_with_limits(MAX_STYLED_HOVER_BYTES, MAX_HOVER_SPANS)?;
+                if content.text.is_empty() || content.text.contains('\0') {
+                    return Err(DecodeError::Malformed);
+                }
+                return Ok(Content::StyledHover(content));
+            }
             _ => return Err(DecodeError::Malformed),
         };
         let mut remaining = MAX_PAYLOAD_BYTES;
@@ -367,7 +392,7 @@ impl Decoder<'_> {
             1 => Request::Trigger,
             2 => Request::Await,
             3 => Request::CancelWait,
-            tag @ (4..=10) => {
+            tag @ (4..=10 | 12..=14) => {
                 let view_generation = self.int()?;
                 let request_id = self.int()?;
                 if view_generation <= 0 || request_id <= 0 {
@@ -395,7 +420,10 @@ impl Decoder<'_> {
                     7 => Request::PresentCompletion(
                         view_generation,
                         request_id,
-                        self.editor_completions()?,
+                        self.editor_completions(false)?
+                            .into_iter()
+                            .map(|described| described.candidate)
+                            .collect(),
                     ),
                     8 => Request::DismissCompletion(view_generation, request_id),
                     9 => Request::PresentInformation(
@@ -405,6 +433,43 @@ impl Decoder<'_> {
                         self.editor_information()?,
                     ),
                     10 => Request::DismissInformation(view_generation, request_id),
+                    12 => Request::PresentDescribedCompletion(
+                        view_generation,
+                        request_id,
+                        self.editor_completions(true)?,
+                    ),
+                    13 => Request::PresentCompletionWithEditorStrip(
+                        view_generation,
+                        request_id,
+                        self.editor_completions(true)?,
+                    ),
+                    14 => {
+                        use crate::editor_completion::{Appearance, Placement};
+                        let placement = match self.tag()? {
+                            0 => Placement::Caret,
+                            1 => Placement::CaretOrEditorStrip,
+                            _ => return Err(DecodeError::Malformed),
+                        };
+                        let appearance = Appearance {
+                            choice: self.choice_appearance()?,
+                            label: self.bounded_text(256)?,
+                            inset: self.float()?,
+                            max_height: self.float()?,
+                            heading_style: self.list(8, Self::style)?,
+                            detail_style: self.list(8, Self::style)?,
+                            heading_icon: self.option(Self::resource)?,
+                        };
+                        if !appearance.valid() {
+                            return Err(DecodeError::Malformed);
+                        }
+                        Request::PresentStyledCompletion(
+                            view_generation,
+                            request_id,
+                            placement,
+                            appearance,
+                            self.editor_completions(true)?,
+                        )
+                    }
                     _ => unreachable!(),
                 }
             }
@@ -415,7 +480,7 @@ impl Decoder<'_> {
 
     pub(super) fn editor_document_request(&mut self) -> Result<Request, DecodeError> {
         Ok(match self.tag()? {
-            0 => {
+            tag @ (0 | 13) => {
                 let id = self.editor_document_identity()?;
                 let text = self.editor_document_text()?;
                 let backing = match self.tag()? {
@@ -423,7 +488,16 @@ impl Decoder<'_> {
                     1 => Backing::Version(self.editor_document_identity()?),
                     _ => return Err(DecodeError::Malformed),
                 };
-                Request::Open(id, text, backing)
+                if tag == 13 {
+                    Request::OpenWithLexical(
+                        id,
+                        text,
+                        backing,
+                        self.editor_document_highlight_spans()?,
+                    )
+                } else {
+                    Request::Open(id, text, backing)
+                }
             }
             1 => Request::Read(self.editor_document_handle()?),
             2 => Request::PrepareSave(self.editor_document_handle()?),

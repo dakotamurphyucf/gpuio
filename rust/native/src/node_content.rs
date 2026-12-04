@@ -304,6 +304,11 @@ impl View {
             } else {
                 element = element.child(editor.element());
             }
+            if node.kind == Kind::SourceEditor
+                && let Some(strip) = self.render_completion(Some(id), window, cx)
+            {
+                element = element.child(strip);
+            }
         } else if node.kind == Kind::Text && interaction.selectable.unwrap_or(false) {
             self.visited.insert(id);
             let selection = self

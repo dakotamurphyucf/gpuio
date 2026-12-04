@@ -140,6 +140,7 @@ pub mod tree_input;
 
 pub mod pointer;
 
+pub mod row_actions;
 pub mod window;
 pub mod window_region;
 

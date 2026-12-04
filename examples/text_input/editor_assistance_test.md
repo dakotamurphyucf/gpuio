@@ -18,7 +18,7 @@ With the source focused, hold Command+Shift on macOS or Control+Shift on Linux.
 | Key | Action |
 | --- | --- |
 | D | Paint error, warning and zero-width diagnostic spans. |
-| J | Offer two completions for the first argument `c`. Use Down then Return to insert `café`, then Undo once to restore `c`. |
+| J | Offer two completions for the first argument `c`. Use Down then Tab or Return to insert `café`, then Undo once to restore `c`. |
 | H | Show hover information when the pointer is over `offset`. Escape dismisses it. |
 | S | Show the signature. Move the caret across the argument boundary to change the active parameter on the next call. |
 | G | Open the second editor and reveal the selected `convert` definition below its initial viewport. The source keeps keyboard focus. |
@@ -32,7 +32,9 @@ cancels any pending provider work and joins the scope.
 
 [The producer's fixed answers](assistance_answers.ml) translate ranges from the
 embedded expression by adding its starting byte offset in the original source.
-Use UTF-8 bytes for a GPUIO range, including bytes consumed by CRLF and preceding
+Each completion uses `Candidate.create_with_detail` to bind a separate description
+to its exact edit. Try resizing the window to see how the candidate label and
+its trailing detail share a bounded row. Use UTF-8 bytes for a GPUIO range, including bytes consumed by CRLF and preceding
 non-ASCII text. The macOS accessibility driver uses UTF-16 offsets instead. It
 verifies the exact bytes through the exposed text, native Undo and the selected
 word returned after navigation.
@@ -59,7 +61,9 @@ permissions.
 ## Qualification
 
 The automatic native smoke exercises the shared scopes and the five
-presentation paths, then exits on its own.
+presentation paths, then exits on its own. The installed consumer smoke submits
+plain and described completion offers through the current paired native
+library and requires both admissions.
 
 ```sh
 _build/default/examples/text_input/main.exe --retained-assistance-smoke
@@ -75,8 +79,11 @@ The interactive path retains one delayed operation and one current command.
 Its native close receipt requires the window task to join.
 
 On a macOS arm64 desktop with Accessibility access, the physical driver runs the
-actual keyboard, pointer, IME, resize, reveal, focus and native close checks. It
-writes captures and a JSON receipt. Pass a new output directory.
+actual keyboard, pointer, IME, resize, reveal, focus and native close checks.
+The pointer moves into the already displayed information panel, stays there
+through a compact reflow, and then moves to an unrelated source symbol to
+dismiss it. Typing from the same editor focus also dismisses the panel. The
+driver writes captures and a JSON receipt. Pass a new output directory.
 
 ```sh
 python3 scripts/test_editor_assistance_macos.py \

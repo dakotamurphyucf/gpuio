@@ -2588,6 +2588,13 @@ let rec mount builder ~depth previous view =
       emit
         builder
         (Set_window_region (id, Option.map next_region ~f:Window_region.Expert.to_wire));
+    let old_actions =
+      Option.bind previous ~f:(fun mounted ->
+        (View.Expert.describe mounted.view).row_actions)
+    in
+    let next_actions = description.View.Expert.row_actions in
+    if not (Option.equal Gpuio_protocol.Row_actions_wire.equal old_actions next_actions)
+    then emit builder (Set_row_actions (id, next_actions));
     let tooltip_motion description =
       Option.exists description.View.Expert.tooltip ~f:(fun tooltip ->
         Tooltip.Motion.equal (Tooltip.Expert.motion tooltip.config) Enter_and_switch)

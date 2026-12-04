@@ -320,11 +320,11 @@ let smoke clock origin target show_target =
          (Answers.signature Answers.argument))
   in
   run (Document.Information.Offer.dismiss card);
-  let request = next clock origin in
-  let completion =
-    run (Document.Completion.present origin ~if_current:request Answers.completions)
-  in
-  run (Document.Completion.Offer.dismiss completion);
+  List.iter [ Answers.plain_completions; Answers.completions ] ~f:(fun batch ->
+    let request = next clock origin in
+    let completion = run (Document.Completion.present origin ~if_current:request batch) in
+    run (Document.Completion.Offer.dismiss completion));
+  print_endline "GPUIO_ASSISTANCE_PLAIN_AND_DESCRIBED_COMPLETIONS_OK";
   assert (Result.is_ok (navigate clock origin target show_target (next clock origin)));
   assert (String.equal (Fixture.text (read origin)) Answers.source);
   print_endline "GPUIO_ASSISTANCE_PUBLIC_SMOKE_OK"

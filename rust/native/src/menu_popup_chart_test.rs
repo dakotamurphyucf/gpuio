@@ -87,20 +87,39 @@ pub(super) fn publish_data(
     );
     host::chart_source_changed(Some(source), cx);
 }
+fn plot_target() -> gpui::Point<gpui::Pixels> {
+    gpui::point(px(200.), px(80.))
+}
+
 async fn ready(cx: &mut gpui::AsyncApp, handle: WindowHandle<View>, owner: NodeId) {
     let deadline = Instant::now() + Duration::from_secs(5);
+    let target = plot_target();
     loop {
         host::editor_test::frame(cx, handle).await;
         if handle
             .update(cx, |view, window, _| {
-                view.focus.borrow().allows(owner)
-                    && view.charts[&id(2)].borrow().pointer_ready(window)
+                let label_ready = view.focus.borrow().allows(owner);
+                let chart = view.charts[&id(2)].borrow();
+                let input_ready = chart.pointer_ready(window);
+                let painted = chart.painted_pointer().map(|(hitbox, current_token)| {
+                    (hitbox.bounds, current_token, hitbox.is_hovered_at(target, window))
+                });
+                // The worker can publish after the frame callback. Pointer events
+                // still use the committed frame until the new handlers paint.
+                let ready = label_ready
+                    && input_ready
+                    && painted.is_some_and(|(_, current_token, hits)| current_token && hits);
+                assert!(
+                    ready || Instant::now() < deadline,
+                    "radar label/input not ready: target={target:?}, active={}, label_ready={label_ready}, input_ready={input_ready}, painted (bounds, current token, hits)={painted:?}",
+                    window.is_window_active(),
+                );
+                ready
             })
             .unwrap()
         {
             return;
         }
-        assert!(Instant::now() < deadline, "radar label/input not ready");
     }
 }
 pub(super) fn assert_retired(handle: WindowHandle<View>, owner: NodeId, cx: &mut App) {
@@ -200,7 +219,7 @@ pub(super) async fn exercise(cx: &mut gpui::AsyncApp, handle: WindowHandle<View>
 
     // The chart's production D-key route opens the original-data browser.
     // Keep this in one App update so no redraw can retire the old menu for us.
-    let center = gpui::point(px(200.), px(80.));
+    let center = plot_target();
     host::native_test::move_mouse(cx, handle, center, false);
     host::native_test::mouse(cx, handle, center, true);
     host::native_test::mouse(cx, handle, center, false);
@@ -215,7 +234,7 @@ pub(super) async fn exercise(cx: &mut gpui::AsyncApp, handle: WindowHandle<View>
                     window.is_window_hovered(),
                     window.mouse_position(),
                     window.focused(cx),
-                    view.probes.borrow().get(&id(2)).map(|p| p.bounds),
+                    view.charts[&id(2)].borrow().painted_pointer(),
                     view.probes.borrow().get(&owner).map(|p| p.bounds),
                 );
                 show(view, window, cx, owner, 2);

@@ -26,8 +26,8 @@ let%expect_test "composed links require a distinct paired host capability" =
     print_endline "");
   [%expect
     {|
-    0008fc0000000000000100
-    0008fcffffffffffffff7f
+    000bfc0000000000000100
+    000bfcffffffffffffff7f
     |}]
 ;;
 

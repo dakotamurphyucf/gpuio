@@ -21,6 +21,7 @@ use std::{
 
 pub(crate) struct TestWindowState {
     pub(crate) bounds: Bounds<Pixels>,
+    mouse_position: Point<Pixels>,
     pub(crate) handle: AnyWindowHandle,
     display: Rc<dyn PlatformDisplay>,
     pub(crate) title: Option<String>,
@@ -96,6 +97,7 @@ impl TestWindow {
         };
         Self(Rc::new(Mutex::new(TestWindowState {
             bounds: params.bounds,
+            mouse_position: Point::default(),
             display,
             platform,
             handle,
@@ -270,6 +272,15 @@ impl TestWindow {
 
     pub fn simulate_input(&mut self, event: PlatformInput) -> bool {
         let mut lock = self.0.lock();
+        // Match the window-local pointer sample used by bounds changes.
+        lock.mouse_position = match &event {
+            PlatformInput::MouseMove(event) => event.position,
+            PlatformInput::MouseDown(event) => event.position,
+            PlatformInput::MouseUp(event) => event.position,
+            PlatformInput::ScrollWheel(event) => event.position,
+            PlatformInput::Pinch(event) => event.position,
+            _ => lock.mouse_position,
+        };
         let Some(mut callback) = lock.input_callback.take() else {
             return false;
         };
@@ -394,7 +405,7 @@ impl PlatformWindow for TestWindow {
     }
 
     fn mouse_position(&self) -> Point<Pixels> {
-        Point::default()
+        self.0.lock().mouse_position
     }
 
     fn modifiers(&self) -> crate::Modifiers {

@@ -1,7 +1,7 @@
 # Rich command-palette content
 
 `View.with_palette_content` decorates a direct `View.command_palette` with
-optional header, footer and empty content, plus passive rows keyed by
+optional header, footer, empty content and inline query chrome, plus passive rows keyed by
 `Command.Id`. The Bonsai View API exposes the same operation. Unknown or duplicate
 command IDs are errors. Calling it again replaces the complete content mapping;
 calling it with no content restores the built-in presentation.
@@ -19,7 +19,7 @@ the palette opened. No OCaml callbacks run during Rust layout or paint.
 
 Header, footer and empty content are ordinary interactive Views. Their controls
 retain native owners through ordinary reconciliation. Search is the initial
-focus target unless a child explicitly requests focus. Default Tab order follows header, query, empty-state controls and footer;
+focus target unless a child explicitly requests focus. Default Tab order follows header, query, the inline trailing control, empty-state controls and footer;
 explicit control tab ordering still applies. Header/footer controls
 participate in ordinary focus traversal; their typing, directional keys and
 Enter belong to the focused control. An unhandled Escape dismisses the palette
@@ -27,9 +27,19 @@ after child handling. Marked-text cancellation and nested modal dismissal take
 precedence. This does not turn row decorations into independently focusable
 controls.
 
+Use `View.palette_query_chrome` to place a passive leading glyph and an ordinary
+trailing control beside the editable query. The row style controls spacing and
+surface decoration. The field style controls the query's own padding, minimum
+height, typography and surface. Its Focused refinement follows the query's
+native focus. Chrome and its controls are hidden when search is disabled. It
+uses the same retained query for IME, filtering and command activation, including
+through appearance updates.
+
 There is no additional wire operation. A palette has either no children (legacy
 presentation) or three structural slots for header/footer/empty, followed by one
-slot per declared command. Each slot has zero or one content child. Row slots use
+slot per declared command. These slots have zero or one content child. An
+optional final query group contains leading and trailing slots around an empty
+field style node. Row slots use
 stable command IDs for reconciliation; header/footer/empty have distinct fixed
 structural keys. Native admission validates the final tree atomically, including
 mutated descendants. All slots together are bounded to 4,096 nodes and 128 levels;

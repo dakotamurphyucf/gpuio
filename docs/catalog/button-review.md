@@ -56,10 +56,10 @@ in OCaml; native ownership and input policy belong in the existing adapter.
 
 The positive Int64 legacy mask is full. The [button extension](../design/button-content.md)
 introduced mandatory Op69 in paired protocol epoch 2. Epoch 3 introduced
-MenuButton observations and placement. The
-[current bridge](../design/bridge-v1.md#exact-version-boundary) requires epoch 8.
-No checkable bit is broadened or sign bit reused. Future wire changes need an
-explicit paired version decision.
+MenuButton observations and placement. See the
+[current bridge](../design/bridge-v1.md#exact-version-boundary) for the required
+paired epoch. Checkable bits keep their existing meanings and the sign bit
+remains unused.
 
 ## Required evidence before completion
 

@@ -22,10 +22,12 @@ labels and behavior may change during this experimental phase; recompile consume
 when updating. Do not combine an installed OCaml prefix from one revision with a
 native archive from another, even when both report the same protocol epoch.
 
-The [bridge](design/bridge-v1.md) uses encoding family v1 and an exact epoch-8
-handshake. Both runtimes reject epochs 1–6 and unknown future epochs. Epoch 7
-adds bounded source revision waits and cancellation to retained documents.
-The legacy capability mask stays full. Pair OCaml and native builds from the same revision.
+The [bridge](design/bridge-v1.md#exact-version-boundary) uses encoding family v1
+and requires both runtimes to negotiate the exact current epoch. Epoch 10
+added retained row action strips and opt-in editor-strip completion placement.
+Epoch 11 adds opt-in completion appearance. The existing `Completion.present`
+signature and its caret placement remain available. The legacy capability mask
+stays full. Pair OCaml and native builds from the same revision.
 Library releases and application persistence use separate version boundaries.
 
 Native component/profile packages use explicit names, versions and schema

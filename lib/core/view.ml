@@ -338,6 +338,7 @@ type 'action t =
   ; text_shimmer : Text_shimmer.Config.t option
   ; scrollbar : Scrollbar.t option
   ; window_region : Window_region.t option
+  ; row_actions : Gpuio_protocol.Row_actions_wire.t option
   ; link : Link.Config.t option
   ; style : Style.t
   ; on_click : (unit -> 'action) option
@@ -435,6 +436,7 @@ let text ?key ?(style = Style.empty) text =
   ; text_shimmer = None
   ; scrollbar = None
   ; window_region = None
+  ; row_actions = None
   ; link = None
   ; style
   ; on_hover = None
@@ -753,6 +755,7 @@ let container ?key ?(style = Style.empty) defaults children =
   ; text_shimmer = None
   ; scrollbar = None
   ; window_region = None
+  ; row_actions = None
   ; link = None
   ; style = Style.merge [ Style.create_exn defaults; style ]
   ; on_hover = None
@@ -888,6 +891,7 @@ let button
   ; text_shimmer = None
   ; scrollbar = None
   ; window_region = None
+  ; row_actions = None
   ; link = None
   ; style = button_style style
   ; on_hover = None
@@ -1009,6 +1013,7 @@ let toggle
   ; text_shimmer = None
   ; scrollbar = None
   ; window_region = None
+  ; row_actions = None
   ; link = None
   ; style = Style.merge [ defaults; style ]
   ; on_hover = None
@@ -1467,6 +1472,31 @@ let row ?key ?style children =
   container ?key ?style [ Display Flex; Direction Row ] children
 ;;
 
+let row_action_strip ?key ?style actions =
+  if
+    List.is_empty actions
+    || not
+         (List.for_all actions ~f:(fun action ->
+            match action.kind with
+            | Button | Command_button -> true
+            | _ -> false))
+  then Or_error.error_string "a row action strip requires ordinary buttons"
+  else Ok { (row ?key ?style actions) with row_actions = Some Strip }
+;;
+
+let with_row_actions t ~reveal =
+  let rec count strips child =
+    match child.row_actions with
+    | Some Strip -> strips + 1
+    | Some (Row _) -> strips
+    | None -> List.fold child.children ~init:strips ~f:count
+  in
+  match t.kind, t.row_actions with
+  | Container, (None | Some (Row _)) when List.fold t.children ~init:0 ~f:count = 1 ->
+    Ok { t with row_actions = Some (Row reveal) }
+  | _ -> Or_error.error_string "row actions require one strip inside an ordinary row"
+;;
+
 let title_bar ?key ?style ~backend ~fullscreen children =
   let inset =
     match backend with
@@ -1631,6 +1661,7 @@ let validate_passive_children ?(allow_progress = false) ~context ~validate_style
         || Option.is_some child.on_click
         || Option.is_some child.on_hover
         || Option.is_some child.window_region
+        || Option.is_some child.row_actions
         || Option.is_some child.command_binding_scope
         || Option.exists child.image ~f:(fun image -> Option.is_some image.on_change)
         || Option.exists child.animation ~f:(fun animation ->
@@ -2756,6 +2787,7 @@ let editor_view
   ; text_shimmer = None
   ; scrollbar = None
   ; window_region = None
+  ; row_actions = None
   ; link = None
   ; style
   ; on_hover = None
@@ -2855,6 +2887,7 @@ let radio_group ?key ?(style = Style.empty) ?appearance ?tab_order ~config ~on_s
   ; text_shimmer = None
   ; scrollbar = None
   ; window_region = None
+  ; row_actions = None
   ; link = None
   ; style
   ; on_hover = None
@@ -3331,6 +3364,7 @@ let combobox
   ; text_shimmer = None
   ; scrollbar = None
   ; window_region = None
+  ; row_actions = None
   ; link = None
   ; style
   ; on_hover = None
@@ -3508,7 +3542,58 @@ let command_palette
   }
 ;;
 
-let with_palette_content t ?header ?footer ?empty ~items () =
+type 'action palette_query_chrome =
+  { leading : 'action t option
+  ; trailing : 'action t option
+  ; row_style : Style.t
+  ; field_style : Style.t
+  }
+
+let palette_query_chrome
+      ?leading
+      ?trailing
+      ?(row_style = Style.empty)
+      ?(field_style = Style.empty)
+      ()
+  =
+  let open Or_error.Let_syntax in
+  let surface : Style.Property.Name.t list =
+    [ Padding_top
+    ; Padding_right
+    ; Padding_bottom
+    ; Padding_left
+    ; Background
+    ; Border_color
+    ; Border_top_width
+    ; Border_right_width
+    ; Border_bottom_width
+    ; Border_left_width
+    ; Top_left_radius
+    ; Top_right_radius
+    ; Bottom_left_radius
+    ; Bottom_right_radius
+    ]
+  in
+  let%bind () = validate_control_labels (Option.to_list leading) in
+  let%bind () =
+    Style.Expert.validate_scope
+      row_style
+      ~states:[ Base ]
+      ~properties:(Row_gap :: Column_gap :: surface)
+  in
+  let field_properties : Style.Property.Name.t list =
+    [ Min_height; Foreground; Font_size; Font_weight ]
+  in
+  let%map () =
+    Style.Expert.validate_scope
+      field_style
+      ~states:[ Base; Focused ]
+      ~properties:(field_properties @ surface)
+  in
+  { leading; trailing; row_style; field_style }
+;;
+
+let with_palette_content t ?header ?footer ?empty ?query_chrome ~items () =
   let open Or_error.Let_syntax in
   match t.kind, t.palette with
   | Command_palette, Some palette ->
@@ -3542,6 +3627,7 @@ let with_palette_content t ?header ?footer ?empty ~items () =
         && Option.is_none header
         && Option.is_none footer
         && Option.is_none empty
+        && Option.is_none query_chrome
       then []
       else
         [ slot "palette-content" "header" header
@@ -3549,6 +3635,21 @@ let with_palette_content t ?header ?footer ?empty ~items () =
         ; slot "palette-content" "empty" empty
         ]
         @ rows
+        @ Option.to_list
+            (Option.map
+               query_chrome
+               ~f:(fun { leading; trailing; row_style; field_style } ->
+                 let field = slot "palette-query-chrome" "field" None in
+                 { (container
+                      []
+                      [ slot "palette-query-chrome" "leading" leading
+                      ; { field with style = field_style }
+                      ; slot "palette-query-chrome" "trailing" trailing
+                      ])
+                   with
+                   style = row_style
+                 ; structural_key = Some ("palette-content", "query-chrome")
+                 }))
     in
     let rec budget count = function
       | [] -> Ok ()
@@ -4243,6 +4344,7 @@ module Expert = struct
     ; text_shimmer : Text_shimmer.Config.t option
     ; scrollbar : Scrollbar.t option
     ; window_region : Window_region.t option
+    ; row_actions : Gpuio_protocol.Row_actions_wire.t option
     ; link : Link.Config.t option
     ; style : Style.t
     ; on_click : (unit -> 'action) option

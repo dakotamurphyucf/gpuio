@@ -33,29 +33,74 @@ fn editor_config(disabled: bool) -> EditorConfig {
     }
 }
 
+fn open_session(request: document::Request) -> (SharedSession, WindowId, document::Handle) {
+    use crate::editor_document_store::Dispatch;
+    let session = Rc::new(RefCell::new(Session::default()));
+    let wid = WindowId::from_parts(0, 1).unwrap();
+    session.borrow_mut().hello(VERSION, CAPABILITIES).unwrap();
+    session
+        .borrow_mut()
+        .open(1, wid, "Anchor", 440., 240.)
+        .unwrap();
+    let Dispatch::Complete(document::Response::Opened(handle)) = session
+        .borrow_mut()
+        .editor_documents
+        .request(request, None, crate::editor_document_store::RESERVED_BYTES)
+        .unwrap()
+    else {
+        panic!("document open response");
+    };
+    (session, wid, handle)
+}
+
+fn root_ops() -> Vec<Op> {
+    vec![
+        Op::Create(node(0, 1), Kind::Container, "".into(), None),
+        Op::SetRoot(Some(node(0, 1))),
+    ]
+}
+
+fn mount_ops(id: NodeId, handle: &document::Handle) -> Vec<Op> {
+    vec![
+        Op::Create(id, Kind::SourceEditor, "".into(), None),
+        Op::SetEditor(id, editor_config(false)),
+        Op::SetEditorDocument(id, handle.clone()),
+        Op::SetStyle(
+            id,
+            vec![
+                Style::Width(Length::Px(340.)),
+                Style::Height(Length::Px(155.)),
+            ],
+        ),
+        Op::Splice(node(0, 1), 0, 0, vec![id]),
+    ]
+}
+
+fn apply_ops(view: &mut View, ops: Vec<Op>, window: &mut Window, cx: &mut Context<View>) {
+    let base = view.session.borrow().tree(view.id).unwrap().revision();
+    let applied = view
+        .session
+        .borrow_mut()
+        .apply(&Transaction {
+            window: view.id,
+            base,
+            revision: base + 1,
+            operations: ops,
+        })
+        .unwrap();
+    view.update_editors(&applied.dirty, window, cx);
+    cx.notify();
+}
+
 impl Fixture {
     fn new(text: &str) -> Self {
+        let request =
+            document::Request::Open("anchor".into(), text.into(), document::Backing::Unbacked);
         let mut app = TestAppContext::single();
         app.update(gpui_base::init);
         let (reader, writer) = UnixStream::pair().unwrap();
         let transport = Arc::new(Transport::new(writer.as_raw_fd()).unwrap());
-        let session = Rc::new(RefCell::new(Session::default()));
-        let wid = WindowId::from_parts(0, 1).unwrap();
-        session.borrow_mut().hello(VERSION, CAPABILITIES).unwrap();
-        session
-            .borrow_mut()
-            .open(1, wid, "Anchor", 440., 240.)
-            .unwrap();
-        let handle = session
-            .borrow_mut()
-            .editor_documents
-            .open(
-                "anchor".into(),
-                text.into(),
-                document::Backing::Unbacked,
-                crate::editor_document_store::RESERVED_BYTES,
-            )
-            .unwrap();
+        let (session, wid, handle) = open_session(request);
         let (view, cx) = app.add_window_view(|_, _| View::new(wid, session, transport));
         let mut fixture = Self {
             view,
@@ -64,10 +109,7 @@ impl Fixture {
             node: node(1, 1),
             _reader: reader,
         };
-        let mut operations = vec![
-            Op::Create(node(0, 1), Kind::Container, "".into(), None),
-            Op::SetRoot(Some(node(0, 1))),
-        ];
+        let mut operations = root_ops();
         operations.extend(fixture.mount_ops());
         let initial_node = fixture.node;
         fixture.apply_with(operations, |view, window, cx| {
@@ -87,20 +129,7 @@ impl Fixture {
     }
 
     fn mount_ops(&self) -> Vec<Op> {
-        let id = self.node;
-        vec![
-            Op::Create(id, Kind::SourceEditor, "".into(), None),
-            Op::SetEditor(id, editor_config(false)),
-            Op::SetEditorDocument(id, self.handle.clone()),
-            Op::SetStyle(
-                id,
-                vec![
-                    Style::Width(Length::Px(340.)),
-                    Style::Height(Length::Px(155.)),
-                ],
-            ),
-            Op::Splice(node(0, 1), 0, 0, vec![id]),
-        ]
+        mount_ops(self.node, &self.handle)
     }
 
     fn apply(&mut self, ops: Vec<Op>) {
@@ -110,20 +139,8 @@ impl Fixture {
     fn apply_with(&mut self, ops: Vec<Op>, check: impl FnOnce(&View, &Window, &App)) {
         self.cx.update(|window, cx| {
             self.view.update(cx, |view, cx| {
-                let base = view.session.borrow().tree(view.id).unwrap().revision();
-                let applied = view
-                    .session
-                    .borrow_mut()
-                    .apply(&Transaction {
-                        window: view.id,
-                        base,
-                        revision: base + 1,
-                        operations: ops,
-                    })
-                    .unwrap();
-                view.update_editors(&applied.dirty, window, cx);
+                apply_ops(view, ops, window, cx);
                 check(view, window, cx);
-                cx.notify();
             })
         });
     }
@@ -277,6 +294,259 @@ impl Fixture {
                 _ => None,
             })
             .collect()
+    }
+}
+
+mod initial_lexical_scene {
+    use super::*;
+    use gpui::{
+        Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, LineLayout,
+        NoopTextSystem, PlatformTextSystem, Point, RenderGlyphParams, Size, TestApp,
+        TextRenderingMode, WindowHandle,
+    };
+    use std::borrow::Cow;
+
+    // TestPlatform's default shaper emits no atlas glyphs. Supply one neutral
+    // pixel per glyph so the normal paint path submits actual scene sprites.
+    // Color comes exclusively from the editor's production text runs.
+    struct SceneGlyphs(NoopTextSystem);
+
+    impl PlatformTextSystem for SceneGlyphs {
+        fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> gpui::Result<()> {
+            self.0.add_fonts(fonts)
+        }
+
+        fn all_font_names(&self) -> Vec<String> {
+            self.0.all_font_names()
+        }
+
+        fn font_id(&self, font: &Font) -> gpui::Result<FontId> {
+            self.0.font_id(font)
+        }
+
+        fn font_metrics(&self, font: FontId) -> FontMetrics {
+            self.0.font_metrics(font)
+        }
+
+        fn typographic_bounds(&self, font: FontId, glyph: GlyphId) -> gpui::Result<Bounds<f32>> {
+            self.0.typographic_bounds(font, glyph)
+        }
+
+        fn advance(&self, font: FontId, glyph: GlyphId) -> gpui::Result<Size<f32>> {
+            self.0.advance(font, glyph)
+        }
+
+        fn glyph_for_char(&self, font: FontId, ch: char) -> Option<GlyphId> {
+            self.0.glyph_for_char(font, ch)
+        }
+
+        fn glyph_raster_bounds(&self, _: &RenderGlyphParams) -> gpui::Result<Bounds<DevicePixels>> {
+            Ok(Bounds::new(
+                Point::default(),
+                size(DevicePixels(1), DevicePixels(1)),
+            ))
+        }
+
+        fn rasterize_glyph(
+            &self,
+            params: &RenderGlyphParams,
+            bounds: Bounds<DevicePixels>,
+        ) -> gpui::Result<(Size<DevicePixels>, Vec<u8>)> {
+            let channels = if params.is_emoji || params.subpixel_rendering {
+                4
+            } else {
+                1
+            };
+            Ok((bounds.size, vec![255; channels]))
+        }
+
+        fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+            self.0.layout_line(text, font_size, runs)
+        }
+
+        fn recommended_rendering_mode(&self, _: FontId, _: Pixels) -> TextRenderingMode {
+            TextRenderingMode::Grayscale
+        }
+    }
+
+    fn painted_colors(
+        app: &mut TestApp,
+        handle: WindowHandle<View>,
+        ops: Vec<Op>,
+        inks: [i64; 2],
+    ) -> [bool; 2] {
+        app.update(|cx| {
+            cx.update_window(handle.into(), |view, window, cx| {
+                if !ops.is_empty() {
+                    // Draw the first scene inside this update, before a later
+                    // effect or a checked replacement can fix the first frame.
+                    view.downcast::<View>().unwrap().update(cx, |view, cx| {
+                        apply_ops(view, ops, window, cx);
+                    });
+                }
+                window.draw(cx).clear(cx);
+                let sprites = window.painted_monochrome_sprites();
+                assert!(!sprites.is_empty(), "the scene must contain source glyphs");
+                inks.map(|ink| {
+                    let expected: gpui::Hsla = gpui::rgb(ink as u32).into();
+                    sprites.iter().any(|sprite| sprite.color == expected)
+                })
+            })
+            .unwrap()
+        })
+    }
+
+    #[test]
+    fn initial_lexical_paints_on_first_attach_and_only_current_lexical_survives_remount() {
+        let source = "é\r\nlet value = 7\n";
+        let start = source.find("let").unwrap();
+        let ink = 0x12_d4_87;
+        let checked_ink = 0xf3_38_67;
+        let inks = [ink, checked_ink];
+        let highlight = |start: usize, foreground| document::HighlightSpan {
+            start: start as i64,
+            end: (start + 3) as i64,
+            foreground,
+        };
+        let mut app = TestApp::with_text_system(Arc::new(SceneGlyphs(NoopTextSystem::new())));
+        app.update(gpui_base::init);
+        let (_reader, writer) = UnixStream::pair().unwrap();
+        let transport = Arc::new(Transport::new(writer.as_raw_fd()).unwrap());
+
+        let open = |app: &mut TestApp, request| {
+            let (session, wid, handle) = open_session(request);
+            let window = app.open_window(|_, _| View::new(wid, session, transport.clone()));
+            (window, handle)
+        };
+        let (plain, plain_handle) = open(
+            &mut app,
+            document::Request::Open("plain".into(), source.into(), document::Backing::Unbacked),
+        );
+        let mut ops = root_ops();
+        ops.extend(mount_ops(node(1, 1), &plain_handle));
+        assert_eq!(
+            painted_colors(&mut app, plain.handle(), ops, inks),
+            [false, false]
+        );
+
+        let (mut window, handle) = open(
+            &mut app,
+            document::Request::OpenWithLexical(
+                "lexical".into(),
+                source.into(),
+                document::Backing::Unbacked,
+                vec![highlight(start, ink)],
+            ),
+        );
+        let mut editor = node(1, 1);
+        let mut ops = root_ops();
+        ops.extend(mount_ops(editor, &handle));
+        assert_eq!(
+            painted_colors(&mut app, window.handle(), ops, inks),
+            [true, false]
+        );
+
+        window.update(|view, window, cx| {
+            view.editors[&editor]
+                .document_set_highlights(
+                    0,
+                    document::HighlightLayer::Semantic,
+                    vec![highlight(start, checked_ink)],
+                    window,
+                    cx,
+                )
+                .unwrap();
+        });
+        assert_eq!(
+            painted_colors(&mut app, window.handle(), vec![], inks),
+            [false, true]
+        );
+
+        let remount = |app: &mut TestApp, window: &mut gpui::TestAppWindow<View>, old, new| {
+            window.update(|view, window, cx| {
+                apply_ops(
+                    view,
+                    vec![Op::Splice(node(0, 1), 0, 1, vec![]), Op::Remove(old)],
+                    window,
+                    cx,
+                );
+            });
+            painted_colors(app, window.handle(), mount_ops(new, &handle), inks)
+        };
+        let second = node(1, 2);
+        assert_eq!(
+            remount(&mut app, &mut window, editor, second),
+            [true, false]
+        );
+        editor = second;
+
+        window.update(|view, window, cx| {
+            let start = start as i64;
+            view.editors[&editor]
+                .document_edit(
+                    0,
+                    vec![document::Edit {
+                        start,
+                        end: start,
+                        replacement: "x".into(),
+                    }],
+                    EditorSelection {
+                        anchor: start + 1,
+                        head: start + 1,
+                    },
+                    window,
+                    cx,
+                )
+                .unwrap();
+            let State::SourceEditor(state) = &view.editors[&editor].state else {
+                unreachable!()
+            };
+            assert_eq!(state.read(cx).bridge_revision(), 1);
+            assert_eq!(state.read(cx).value().as_ref(), "é\r\nxlet value = 7\n");
+        });
+        assert_eq!(
+            painted_colors(&mut app, window.handle(), vec![], inks),
+            [false, false]
+        );
+
+        window.update(|view, window, cx| {
+            view.editors[&editor]
+                .document_set_highlights(
+                    1,
+                    document::HighlightLayer::Lexical,
+                    vec![highlight(start + 1, ink)],
+                    window,
+                    cx,
+                )
+                .unwrap();
+        });
+        assert_eq!(
+            painted_colors(&mut app, window.handle(), vec![], inks),
+            [true, false]
+        );
+
+        window.update(|view, window, cx| {
+            let State::SourceEditor(state) = &view.editors[&editor].state else {
+                unreachable!()
+            };
+            state.update(cx, |state, cx| {
+                state.replace_and_mark_text_in_range(None, "日", Some(0..1), window, cx);
+                assert!(state.bridge_composition().is_some());
+            });
+        });
+        let final_editor = node(1, 3);
+        assert_eq!(
+            remount(&mut app, &mut window, editor, final_editor),
+            [false, false]
+        );
+        window.read(|view, cx| {
+            let State::SourceEditor(state) = &view.editors[&final_editor].state else {
+                unreachable!()
+            };
+            let state = state.read(cx);
+            assert!(state.bridge_composition().is_none());
+            assert_eq!(state.value().as_ref(), "é\r\nxlet value = 7\n");
+        });
     }
 }
 

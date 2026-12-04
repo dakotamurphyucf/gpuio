@@ -1,4 +1,4 @@
-# Production bridge implementation contract (encoding family v1, epoch 8)
+# Production bridge implementation contract (encoding family v1, epoch 11)
 
 Implementation contract for OCH-7. Hosted acceptance is recorded in Linear. This is separate from the private foundation smoke
 protocol. No released protocol compatibility is promised before the first API
@@ -7,9 +7,36 @@ OCaml/Rust definitions and an independent full-field fixture.
 
 ## Exact version boundary
 
-The current handshake requires **epoch 8** in both runtimes. Epochs 1–7 and unknown
+The current handshake requires **epoch 11** in both runtimes. Epochs 1–10 and unknown
 future epochs are rejected before tree operations. The legacy positive signed
 capability mask is full (bits 0–62).
+
+Epoch 11 appends Assistance operation 14, `Present_styled_completion`.
+It takes a placement, bounded completion appearance and the existing described
+candidates. The embedded choice appearance uses the same style encoding as
+ordinary choice lists. The optional heading icon refers to a scoped SVG.
+Operations 7, 12 and 13 retain their exact encodings and default presentation.
+
+Epoch 10 appends Op130, `Set_row_actions (NodeId, Role option)`. A row
+declares `Always` or `Hover_or_focus` and owns exactly one strip of ordinary
+buttons. The native window retains the strip's size, focus order and semantic
+actions when pointer hit testing and paint are suppressed. `None` removes the
+role from a retained node. Epoch 10 also appends tag 2, `Styled_hover`, to
+Assistance `Present_information` content. The new tag carries bounded ordinary text
+and foreground runs using the text-content encoding. The plain hover and
+signature help tags and their encodings are unchanged.
+
+Assistance operation 13, `Present_completion_with_editor_strip`, carries the
+same bounded described candidates as operation 12. The receiver uses the painted
+caret when available and can use the editor's visible top edge when the caret
+is clipped. The legacy completion request encodings are unchanged. Build and
+install both runtimes from the same revision.
+
+Epoch 9 appends Assistance operation 12, `Present_described_completion`.
+It carries the existing completion candidate and an optional trailing detail
+for each row. Offers that omit every detail retain the exact
+`Present_completion` payload. Epoch 9 added both paired codecs. The current
+handshake requires the same epoch in the native and OCaml runtimes.
 
 Epoch 8 appends the editor document Assistance request and response. The native
 retained placement owns the bounded trigger slot and validates the exact request

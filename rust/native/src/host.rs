@@ -186,6 +186,11 @@ mod palette;
 mod pointer;
 #[path = "popover_semantics.rs"]
 mod popover_semantics;
+#[path = "row_actions.rs"]
+mod row_actions;
+#[cfg(all(test, feature = "native-image-tests"))]
+#[path = "row_actions_test.rs"]
+mod row_actions_test;
 #[path = "sheet_geometry.rs"]
 mod sheet_geometry;
 #[cfg(all(test, feature = "native-image-tests"))]
@@ -280,6 +285,7 @@ mod action_lifetime;
 #[derive(Clone, Copy)]
 struct Interaction {
     pointer: bool,
+    row_action_hidden: bool,
     selectable: Option<bool>,
     selection_color: Option<gpui::Hsla>,
     link_content: bool,
@@ -290,6 +296,7 @@ impl Default for Interaction {
     fn default() -> Self {
         Self {
             pointer: true,
+            row_action_hidden: false,
             selectable: None,
             selection_color: None,
             link_content: false,
@@ -326,6 +333,7 @@ struct View {
     hover_observations: BTreeMap<NodeId, Rc<hover_observation::State>>,
     input_regions: BTreeMap<NodeId, input_region::Shared>,
     window_regions: BTreeMap<NodeId, Rc<window_regions::State>>,
+    row_actions: row_actions::State,
     highlights: BTreeMap<NodeId, highlight::Shared>,
     binding_queries: BTreeMap<NodeId, command::binding::Owner>,
     binding_rendered: std::collections::BTreeSet<NodeId>,
@@ -560,6 +568,7 @@ impl View {
             hover_observations: BTreeMap::new(),
             input_regions: BTreeMap::new(),
             window_regions: BTreeMap::new(),
+            row_actions: row_actions::State::default(),
             highlights: BTreeMap::new(),
             binding_queries: BTreeMap::new(),
             binding_rendered: Default::default(),
@@ -1054,6 +1063,13 @@ impl View {
         if let Some(config) = &node.link {
             accessible_name = config.label.clone().into();
         }
+        use gpuio_protocol::row_actions::{Reveal, Role};
+        let hidden_strip = node.row_actions == Some(Role::Strip)
+            && self
+                .row_actions
+                .hidden(tree, id, &self.focus.borrow(), window, cx);
+        interaction.row_action_hidden |= hidden_strip;
+        interaction.pointer &= !interaction.row_action_hidden;
         let action_lifetime = (interaction.clip_controls
             && (node.handler.is_some() || node.command_ref.is_some()))
         .then(|| self.action_lifetimes.lease(id));
@@ -1062,6 +1078,12 @@ impl View {
             action_lifetime::Lease::element_id,
         );
         let mut element = div().id(element_id);
+        if let Some(Role::Row(reveal)) = node.row_actions {
+            self.visited.insert(id);
+            if reveal == Reveal::HoverOrFocus {
+                element = self.row_actions.observe(id, element);
+            }
+        }
         if let Some(scope) = highlight_scope {
             element = element.child(highlight::marker(scope));
         }
@@ -1227,7 +1249,7 @@ impl View {
                 own_disabled,
                 checked,
                 indeterminate,
-                factor,
+                factor: if hidden_strip { Some(0.) } else { factor },
                 track_frame: track_frame.as_deref(),
             },
             element,
@@ -1240,6 +1262,12 @@ impl View {
         }
         if let Some((_, sample)) = &program {
             animation::apply(element.style(), &sample.frame.values);
+        }
+        if interaction.row_action_hidden {
+            element = element.without_pointer_hitbox();
+            if hidden_strip {
+                element = element.opacity(0.);
+            }
         }
         let scrolling = if node.carousel_track.is_none()
             && track_frame.is_none()
@@ -1607,6 +1635,7 @@ impl Render for View {
         self.sync_spinners();
         self.sync_progress(window, cx);
         self.visited.clear();
+        self.row_actions.begin_frame();
         self.binding_rendered.clear();
         self.focus.borrow_mut().clear_surfaces();
         let shared = self.session.clone();
@@ -1787,6 +1816,7 @@ impl Render for View {
             true
         });
         self.retire_unvisited_hover(window, cx);
+        self.row_actions.finish_frame(&self.visited);
         self.buttons.retain(|id, _| self.visited.contains(id));
         self.radios.retain(|id, _| self.visited.contains(id));
         self.ratings.retain(|id, _| self.visited.contains(id));
@@ -1923,7 +1953,7 @@ impl Render for View {
         if let Some(card) = self.render_information(window, cx) {
             root = root.child(card);
         }
-        if let Some(popup) = self.render_completion(window, cx) {
+        if let Some(popup) = self.render_completion(None, window, cx) {
             root = root.child(popup);
         }
         let id = self.id;
@@ -1985,12 +2015,13 @@ impl Render for View {
                                 view.finish_layered_toast_paint(window, cx);
                                 view.finish_document_anchor_paint(window, cx);
                                 view.refresh_completion(window, cx);
-                                view.move_assistance_pointer(
-                                    Some(window.mouse_position()),
-                                    window,
-                                    cx,
-                                );
-                                view.refresh_information(true, window, cx);
+                                if !view.refresh_information(true, window, cx) {
+                                    view.move_assistance_pointer(
+                                        Some(window.mouse_position()),
+                                        window,
+                                        cx,
+                                    );
+                                }
                                 for owner in view.progresses.values() {
                                     owner.finish_frame();
                                 }
@@ -2375,11 +2406,13 @@ pub fn run(transport: Arc<Transport>) {
                                         transport
                                             .respond(Event::Failed(pending, ErrorCode::Closed));
                                     }
-                                    transport.respond(Event::Closed(correlation, id));
                                     if let Some(window) = windows.remove(&id) {
                                         let _ = window
                                             .update(cx, |view, window, cx| { drag_drop::cancel(view.id, gpuio_protocol::drag_drop::CancelReason::WindowClosed, window, cx); view.cancel_tree_drag(window, cx); view.close_color_inputs(window, cx); view.close_reveals(); view.sync_otps(&[], window, cx); view.sync_numbers(&[], window, cx); view.sync_sliders(&[], window, cx); view.cancel_split_drag(window, cx); view.close_split_groups(window, cx); view.close_scrollbars(window, cx); view.extensions.clear(); for state in view.canvases.values() { state.borrow_mut().close(window); } view.canvases.clear(); for state in view.charts.values() {state.borrow_mut().close(window);} view.charts.clear(); window.remove_window(); });
                                     }
+                                    // Closed lets the client observe teardown on a different
+                                    // domain. Finish native unmount and window removal first.
+                                    transport.respond(Event::Closed(correlation, id));
                                 }
                                 Err(error) => transport.respond(Event::Failed(correlation, error)),
                             }

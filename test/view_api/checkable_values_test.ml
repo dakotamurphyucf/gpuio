@@ -195,7 +195,7 @@ let%expect_test "checkable navigation consumes the last positive capability bit"
     |> List.map ~f:(fun c -> sprintf "%02x" (Char.to_int c))
     |> String.concat
   in
-  assert (String.equal (hex bit) "0008fc0000000000000040");
-  assert (String.equal (hex Wire.capabilities) "0008fcffffffffffffff7f");
+  assert (String.equal (hex bit) "000bfc0000000000000040");
+  assert (String.equal (hex Wire.capabilities) "000bfcffffffffffffff7f");
   [%expect {| |}]
 ;;

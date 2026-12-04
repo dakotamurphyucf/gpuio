@@ -1225,6 +1225,7 @@ pub struct Window {
     #[cfg(feature = "profiler")]
     window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
+    observed_hover_pointer: bool,
     touch_gestures: TouchGestureRecognizer,
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
@@ -2063,6 +2064,7 @@ impl Window {
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::new(handle.window_id())?,
             last_input_modality: InputModality::Mouse,
+            observed_hover_pointer: false,
             touch_gestures: TouchGestureRecognizer::new(
                 cx.platform
                     .gestures()
@@ -3155,6 +3157,13 @@ impl Window {
 
     pub(crate) fn last_input_was_touch(&self) -> bool {
         self.last_input_modality == InputModality::Touch
+    }
+
+    /// Whether this window has observed unpressed mouse movement since its
+    /// last raw direct-touch event. Unknown input and direct touch both return
+    /// false. Keyboard events and synthesized touch gestures do not alter it.
+    pub fn observed_hover_pointer(&self) -> bool {
+        self.observed_hover_pointer
     }
 
     /// The current state of the keyboard's capslock
@@ -5627,7 +5636,17 @@ impl Window {
             PlatformInput::Touch(_) => InputModality::Touch,
             _ => self.last_input_modality,
         };
-        if self.last_input_modality != old_modality {
+        let previous_hover_pointer = self.observed_hover_pointer;
+        match &event {
+            PlatformInput::MouseMove(event) if event.pressed_button.is_none() => {
+                self.observed_hover_pointer = true;
+            }
+            PlatformInput::Touch(_) => self.observed_hover_pointer = false,
+            _ => {}
+        }
+        if self.last_input_modality != old_modality
+            || self.observed_hover_pointer != previous_hover_pointer
+        {
             self.refresh();
         }
 

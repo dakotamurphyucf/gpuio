@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Drive the public retained assistance example with macOS AX, keyboard and IME."""
 import argparse
+from contextlib import suppress
 import ctypes as C
 import hashlib
 import json
@@ -25,6 +26,8 @@ COMPLETED = SOURCE.replace("(c,", "(café,", 1)
 DESTINATION_PREFIX = "(* context *)\r\n" * 22 + "let "
 SIGNATURE = "Signature help. Active parameter offset"
 HOVER = "Calibration offset in degrees."
+LONG_DETAIL = "A long captured declaration detail that leaves the identifier visible"
+CAPTURED = "Captured declaration"
 CHORD = (1 << 20) | (1 << 17)
 
 
@@ -79,16 +82,142 @@ def exercise(mac, child, log_path, output):
         finally:
             mac.release(node)
 
-    def point_at(location):
-        node = mac.wait_find(TITLE, EDITOR, ROLE)
+    def resize(width, height):
+        window = mac.window(TITLE)
+        size = (C.c_double * 2)(width, height)
+        create = mac.ax.AXValueCreate
+        create.restype, create.argtypes = C.c_void_p, [C.c_int, C.c_void_p]
+        resized = create(2, C.byref(size))
         try:
-            bounds = Geometry(mac, node).bounds(location, 1)
-            target = (bounds["x"] + bounds["width"] / 3,
-                      bounds["y"] + bounds["height"] / 2)
-            mouse.check_owner(target)
-            mouse.send(5, target)
+            assert resized
+            mac.set(window, "AXSize", resized)
+            wait(lambda: abs(element_rect(mac, window)[2] - width) < 2, "native window width")
+        finally:
+            if resized:
+                mac.release(resized)
+            mac.release(window)
+
+    def describe_completion(label, detail):
+        node = mac.wait_find(TITLE, label)
+        try:
+            assert label in (mac.text(node, "AXTitle"), mac.text(node, "AXDescription"))
+            assert mac.text(node, "AXHelp") == detail
         finally:
             mac.release(node)
+
+    def press_completion(label):
+        node = mac.wait_find(TITLE, label)
+        try:
+            x, y, width, height = element_rect(mac, node)
+            point = (x + width - 12, y + height / 2)
+            mouse.check_owner(point)
+            for event in (5, 1, 2):
+                mouse.send(event, point)
+        finally:
+            mac.release(node)
+
+    def anchor_bounds(location):
+        node = mac.wait_find(TITLE, EDITOR, ROLE)
+        try:
+            return Geometry(mac, node).bounds(location, 1)
+        finally:
+            mac.release(node)
+
+    def point_at(location):
+        bounds = anchor_bounds(location)
+        target = (bounds["x"] + bounds["width"] / 3, bounds["y"] + bounds["height"] / 2)
+        mouse.check_owner(target)
+        mouse.send(5, target)
+        wait(lambda: all(abs(actual - intended) <= 1
+                         for actual, intended in zip(screen_cursor(), target)),
+             "the fixture owns the actual pointer over the source")
+        return target
+
+    def hover_panel(*, required=True):
+        node = (mac.wait_find(TITLE, "Hover information") if required
+                else mac.find(TITLE, "Hover information"))
+        if not node:
+            return None
+        try:
+            return element_rect(mac, node)
+        finally:
+            mac.release(node)
+
+    def screen_cursor():
+        create = mac.cg.CGEventCreate
+        create.restype, create.argtypes = C.c_void_p, [C.c_void_p]
+        location = mac.cg.CGEventGetLocation
+        location.restype, location.argtypes = mouse.Point, [C.c_void_p]
+        event = create(None)
+        assert event
+        try:
+            cursor = location(event)
+            return (cursor.x, cursor.y)
+        finally:
+            mac.release(event)
+
+    def hover_reflow_geometry(stage, intended, previous_panel=None):
+        cursor = screen_cursor()
+        window = mac.window(TITLE)
+        editor = mac.find(TITLE, EDITOR, ROLE)
+        hover = mac.find(TITLE, "Hover information")
+        try:
+            frame = element_rect(mac, window) if window else None
+            panel = element_rect(mac, hover) if hover else None
+            anchor = Geometry(mac, editor).bounds(at_offset, 1) if editor else None
+        finally:
+            for node in (window, editor, hover):
+                if node:
+                    mac.release(node)
+
+        def contains(bounds, point):
+            if bounds is None:
+                return None
+            x, y, width, height = bounds
+            return x <= point[0] < x + width and y <= point[1] < y + height
+
+        def overlap(left, right):
+            if left is None or right is None:
+                return None
+            x, y = max(left[0], right[0]), max(left[1], right[1])
+            width = max(0, min(left[0] + left[2], right[0] + right[2]) - x)
+            height = max(0, min(left[1] + left[3], right[1] + right[3]) - y)
+            return (x, y, width, height)
+
+        sample = {
+            "stage": stage, "window": frame, "anchor": anchor, "panel": panel,
+            "previousPanel": previous_panel, "overlap": overlap(panel, previous_panel),
+            "intendedScreenPoint": intended, "actualScreenCursor": cursor,
+            "cursorIsInWindow": contains(frame, cursor),
+            "cursorIsInPanel": contains(panel, cursor),
+            "targetIsInPanel": contains(panel, intended),
+            "screenCursorOwner": mouse.owner_at(cursor)["actual_pid"],
+            "fixturePid": child.pid,
+            "cursorWindowLocal": (cursor[0] - frame[0], cursor[1] - frame[1]) if frame else None,
+            "presented": occurrences("GPUIO_ASSISTANCE_PRESENTED hover"),
+            "requests": occurrences("GPUIO_ASSISTANCE_REQUEST hover"),
+        }
+        with (output / "hover-reflow-geometry.jsonl").open("a") as stream:
+            stream.write(json.dumps(sample) + "\n")
+        return sample
+
+    def enter_hover_panel(source_point, panel, *, interior_y=None):
+        x, y, width, height = panel
+        source_x, source_y = source_point
+        assert x < source_x < x + width, "panel and source must share a vertical approach"
+        edge = y + height if source_y >= y + height else y
+        for step in range(1, 13):
+            line_y = source_y + (edge - source_y) * step / 12
+            point = (source_x, line_y)
+            mouse.check_owner(point)
+            mouse.send(5, point)
+            assert found("Hover information"), "hover retired while crossing the source-to-panel gap"
+        inside = (source_x, y + height / 2 if interior_y is None else interior_y)
+        assert y < inside[1] < y + height
+        mouse.check_owner(inside)
+        mouse.send(5, inside)
+        wait(lambda: found("Hover information") and found(HOVER), "pointer inside the painted hover")
+        return inside
 
     def command(key, operation):
         entry = f"GPUIO_ASSISTANCE_REQUEST {operation}"
@@ -126,13 +255,126 @@ def exercise(mac, child, log_path, output):
     wait(lambda: value() == SOURCE and select() == [argument, 0] and focused(),
          "one native Undo restores original bytes and caret")
 
+    resize(390., 425.)
+    command(38, "completion")
+    wait(lambda: found("Completions") and focused("constant", None), "active compact completion")
+    describe_completion("constant", LONG_DETAIL)
+    describe_completion("café", CAPTURED)
+    screenshot(mac, output / "completion-compact.png", title=TITLE)
+    mac.key(125)
+    wait(lambda: focused("café", None), "compact selected label and detail")
+    screenshot(mac, output / "completion-compact-selected.png", title=TITLE)
+    mac.key(48)
+    wait(lambda: value() == COMPLETED and not found("Completions") and focused(),
+         "plain Tab accepts the current compact completion")
+    mac.key(6, 1 << 20)
+    wait(lambda: value() == SOURCE and select() == [argument, 0] and focused(),
+         "one Undo restores the exact Tab input and caret")
+
+    command(38, "completion")
+    wait(lambda: found("Completions") and found("café"), "compact pointer option")
+    press_completion("café")
+    wait(lambda: value() == COMPLETED and not found("Completions") and focused(),
+         "pointer on the trailing detail accepts the same candidate")
+    mac.key(6, 1 << 20)
+    wait(lambda: value() == SOURCE and select() == [argument, 0] and focused(),
+         "one Undo restores the exact pointer input and caret")
+
+    command(38, "completion")
+    wait(lambda: found("Completions"), "completion awaiting a plain acceptance key")
+    mac.key(48, 1 << 17)
+    assert value() == SOURCE, "Shift+Tab consumed the selected completion"
+    select(argument + 1)
+    wait(lambda: not found("Completions"), "same-revision caret movement expires completion")
+    mac.key(48)
+    prefix = SOURCE[:SOURCE.index("(c,") + 3]
+    suffix = SOURCE[len(prefix):]
+
+    def ordinary_indentation():
+        changed = value()
+        if not changed or not changed.startswith(prefix) or not changed.endswith(suffix):
+            return False
+        indent = changed[len(prefix):-len(suffix)]
+        return indent and not indent.strip(" \t")
+
+    wait(ordinary_indentation, "ordinary indentation after the offer expires")
+    mac.key(6, 1 << 20)
+    wait(lambda: value() == SOURCE and focused(), "Undo the ordinary indentation")
+    compact_anchor = anchor_bounds(at_offset)
+    resize(550., 425.)
+
     select(at_offset)
     wait(lambda: select() == [at_offset, 0], "offset caret")
-    point_at(at_offset)
+    source_point = point_at(at_offset)
+    wide_anchor = anchor_bounds(at_offset)
     command(4, "hover")
     wait(lambda: found("Hover information") and found(HOVER), "accessible hover")
     assert value() == SOURCE and focused() and select() == [at_offset, 0]
     screenshot(mac, output / "hover.png", title=TITLE)
+    panel = hover_panel()
+    # The example header wraps at the compact width. Use the anchor measured
+    # there before presenting a hover to choose a point in both vertical spans.
+    anchor_shift = compact_anchor["y"] - wide_anchor["y"]
+    overlap_top = panel[1] + max(0, anchor_shift)
+    overlap_bottom = panel[1] + panel[3] + min(0, anchor_shift)
+    assert overlap_bottom - overlap_top > 2, "wide and predicted compact hover need overlap"
+    inside = enter_hover_panel(source_point, panel, interior_y=(overlap_top + overlap_bottom) / 2)
+    screenshot(mac, output / "hover-panel.png", title=TITLE)
+    before_reflow = hover_reflow_geometry("beforeResize", inside, panel)
+    assert before_reflow["cursorIsInPanel"] and before_reflow["targetIsInPanel"]
+    assert before_reflow["screenCursorOwner"] == child.pid
+    assert all(abs(left - right) <= 1 for left, right in
+               zip(before_reflow["actualScreenCursor"], inside))
+    resize(390., 425.)
+    hover_reflow_geometry("afterResize", inside, panel)
+    current_panel = None
+    first_seen = None
+
+    def settled_panel():
+        nonlocal current_panel, first_seen
+        observed = hover_panel(required=False) if found(HOVER) else None
+        if observed != current_panel:
+            current_panel = observed
+            first_seen = time.monotonic()
+        if not observed or observed == panel or time.monotonic() - first_seen < .12:
+            return False
+        x, y, width, height = observed
+        return x < inside[0] < x + width and y < inside[1] < y + height
+
+    try:
+        wait(settled_panel, "stationary pointer inside the settled compact panel")
+    except RuntimeError:
+        with suppress(Exception):
+            hover_reflow_geometry("reflowFailure", inside, panel)
+            screenshot(mac, output / "hover-panel-reflow-failed.png", title=TITLE)
+        raise
+    after_reflow = hover_reflow_geometry("retainedAfterResize", inside, panel)
+    assert after_reflow["cursorIsInPanel"] and after_reflow["targetIsInPanel"]
+    assert after_reflow["screenCursorOwner"] == child.pid
+    assert after_reflow["actualScreenCursor"] == before_reflow["actualScreenCursor"]
+    assert after_reflow["presented"] == before_reflow["presented"]
+    assert after_reflow["requests"] == before_reflow["requests"]
+    assert value() == SOURCE and focused() and select() == [at_offset, 0]
+    screenshot(mac, output / "hover-panel-reflow.png", title=TITLE)
+
+    unrelated = utf16(SOURCE[:SOURCE.index("result") + 1])
+    point_at(unrelated)
+    wait(lambda: not found("Hover information"), "unrelated symbol retires the exact hover")
+    resize(550., 425.)
+    wait(lambda: anchor_bounds(at_offset) == wide_anchor, "the original wide anchor repaints")
+    source_point = point_at(at_offset)
+    command(4, "hover")
+    wait(lambda: found("Hover information"), "fresh hover at the original symbol")
+    enter_hover_panel(source_point, hover_panel())
+    mac.key(7)
+    wait(lambda: not found("Hover information") and value() != SOURCE,
+         "typing in the still-focused editor retires the hover")
+    mac.key(6, 1 << 20)
+    wait(lambda: value() == SOURCE and select() == [at_offset, 0] and focused(), "Undo the typed edit")
+
+    point_at(at_offset)
+    command(4, "hover")
+    wait(lambda: found("Hover information"), "new hover after Undo")
     mac.key(53)
     wait(lambda: not found("Hover information"), "Escape retires hover")
 
@@ -145,19 +387,7 @@ def exercise(mac, child, log_path, output):
     mac.key(124)
     wait(lambda: select() == [at_offset, 0], "caret returns without changing source")
 
-    window = mac.window(TITLE)
-    size = (C.c_double * 2)(630., 465.)
-    create = mac.ax.AXValueCreate
-    create.restype, create.argtypes = C.c_void_p, [C.c_int, C.c_void_p]
-    resized = create(2, C.byref(size))
-    try:
-        assert resized
-        mac.set(window, "AXSize", resized)
-        wait(lambda: element_rect(mac, window)[2] >= 629., "native window resize")
-    finally:
-        if resized:
-            mac.release(resized)
-        mac.release(window)
+    resize(630., 465.)
     command(1, "signature")
     wait(lambda: found(SIGNATURE) and found("convert(temperature, offset)"),
          "active parameter after resize")
@@ -271,7 +501,9 @@ def main():
             digest.update(chunk)
     print(json.dumps({
         "binary": str(binary), "sha256": digest.hexdigest(), "status": "passed",
-        "keyboardCompletionOneUndo": True, "delayedCaretChangeRejected": True,
+        "keyboardCompletionOneUndo": True, "completionDetailAXAndCompact": True,
+        "completionPointerAndOrdinaryTab": True, "delayedCaretChangeRejected": True,
+        "hoverPointerTravelAndReflow": True, "hoverUnrelatedSymbolAndTypingRetire": True,
         "actualJapaneseIMEAndRestoredInputSources": True, "closeJoinedProducer": True,
         "captures": sorted(str(path) for path in output.glob("*.png")),
         **observed,

@@ -230,6 +230,21 @@ let%expect_test "highlight spans are opaque, bounded and disjoint" =
   [%expect {| |}]
 ;;
 
+let%expect_test "opening with initial lexical foreground matches the paired wire shape" =
+  let module Bridge = Gpuio_protocol.Wire in
+  let open_source spans =
+    Bridge.Message.Editor_document
+      (3L, Open_with_lexical ("doc", "aλ\r\n", Unbacked, spans))
+  in
+  let span : Wire.Highlight.Span.t = { start = 1L; end_ = 3L; foreground = 7L } in
+  assert (
+    String.equal
+      (Bridge.Message.encode (open_source [ span ]) |> ok)
+      "\x18\x03\x0d\x03doc\x05a\xce\xbb\r\n\x00\x01\x01\x03\x07");
+  assert (Result.is_error (Bridge.Message.encode (open_source [ span; span ])));
+  [%expect {| |}]
+;;
+
 let%expect_test "assistance reply shape and exact engine payload" =
   let module Assistance = Gpuio.Editor_assistance in
   let module Value = Wire.Assistance in
@@ -355,7 +370,7 @@ let%expect_test "bounded diagnostic batch and exact detail match the native brid
 let%expect_test "bounded completion and its exact dismissal match the native bridge" =
   let module Value = Gpuio.Editor_completion in
   let module Bridge = Gpuio_protocol.Wire in
-  let candidate ?(label = "λ") replacement =
+  let candidate ?(label = "λ") ?detail replacement =
     let edit =
       Gpuio.Editor_document.Edit.create
         ~byte_start:3
@@ -364,7 +379,9 @@ let%expect_test "bounded completion and its exact dismissal match the native bri
       |> ok
     in
     let selection = Gpuio.Text_input.Selection.create ~anchor:5 ~head:3 |> ok in
-    Value.Candidate.create ~label ~edit ~selection
+    match detail with
+    | Some detail -> Value.Candidate.create_with_detail ~label ~detail ~edit ~selection
+    | None -> Value.Candidate.create ~label ~edit ~selection
   in
   let one = candidate "é" |> ok in
   let all = List.init Value.Batch.max_candidates ~f:(fun _ -> one) in
@@ -385,14 +402,83 @@ let%expect_test "bounded completion and its exact dismissal match the native bri
     ; String.make (Value.Candidate.max_label_bytes + 1) 'x'
     ]
     ~f:(fun label -> assert (Result.is_error (candidate ~label "abc")));
-  let candidates = Value.Batch.create [ one ] |> ok |> Value.Expert.to_wire in
+  let described = candidate ~detail:"cap" "é" |> ok in
+  let candidates = Value.Batch.create [ one ] |> ok in
+  assert (Option.is_none (Value.Expert.to_described_wire candidates));
+  let mixed = Value.Batch.create [ described; one ] |> ok in
+  let described_payload = Option.value_exn (Value.Expert.to_described_wire mixed) in
+  List.iter
+    [ ""
+    ; "a\nb"
+    ; "a\000b"
+    ; "\255"
+    ; String.make (Value.Candidate.max_detail_bytes + 1) 'x'
+    ]
+    ~f:(fun detail -> assert (Result.is_error (candidate ~detail "abc")));
+  let replacement = String.make 16_368 'x' in
+  let dense_plain = candidate replacement |> ok in
+  let dense_described =
+    candidate ~detail:(String.make Value.Candidate.max_detail_bytes 'd') replacement |> ok
+  in
+  assert (Result.is_ok (Value.Batch.create (List.init 4 ~f:(fun _ -> dense_plain))));
+  assert (Result.is_error (Value.Batch.create (List.init 4 ~f:(fun _ -> dense_described))));
   let send request =
     Bridge.Message.encode (Editor_document (3L, Assistance (document, request))) |> ok
   in
   assert (
     String.equal
-      (send (Present_completion (2L, 9L, candidates)))
+      (send (Present_completion (2L, 9L, Value.Expert.to_wire candidates)))
       "\x18\x03\x0b\x03doc\x02\x07\x02\x09\x01\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03");
+  assert (
+    String.equal
+      (send (Present_described_completion (2L, 9L, described_payload)))
+      "\x18\x03\x0b\x03doc\x02\x0c\x02\x09\x02\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x01\x03cap\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x00");
+  assert (
+    String.equal
+      (send (Present_completion_with_editor_strip (2L, 9L, described_payload)))
+      "\x18\x03\x0b\x03doc\x02\x0d\x02\x09\x02\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x01\x03cap\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x00");
+  assert (
+    Result.is_error
+      (Bridge.Message.encode
+         (Editor_document
+            (3L, Assistance (document, Present_completion_with_editor_strip (2L, 9L, []))))));
+  let appearance : Bridge.Editor_document.Assistance.Completion_appearance.t =
+    { choice =
+        { popup_width = 330.
+        ; row_height = 26.
+        ; max_visible_rows = 6L
+        ; empty_label = "None"
+        ; popup_style = []
+        ; option_style = []
+        ; empty_style = []
+        }
+    ; label = "Completions"
+    ; inset = 7.
+    ; max_height = 180.
+    ; heading_style = []
+    ; detail_style = []
+    ; heading_icon = Some (Gpuio_protocol.Resource_id.create ~slot:4L ~generation:7L |> ok)
+    }
+  in
+  let styled appearance : Bridge.Editor_document.Assistance.Request.t =
+    Present_styled_completion
+      (2L, 9L, Caret_or_editor_strip, appearance, List.take described_payload 1)
+  in
+  assert (
+    String.equal
+      (send (styled appearance))
+      "\x18\x03\x0b\x03doc\x02\x0e\x02\x09\x01\x00\x00\x00\x00\x00\xa0t@\x00\x00\x00\x00\x00\x00:@\x06\x04None\x00\x00\x00\x0bCompletions\x00\x00\x00\x00\x00\x00\x1c@\x00\x00\x00\x00\x00\x80f@\x00\x00\x01\x04\x07\x01\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x01\x03cap");
+  let invalid =
+    [ { appearance with max_height = 68. }
+    ; { appearance with heading_style = [ Fields [ Foreground (Token 1L) ] ] }
+    ; { appearance with detail_style = [ Fields [ Foreground (Rgba (-1L)) ] ] }
+    ]
+  in
+  List.iter invalid ~f:(fun appearance ->
+    assert (
+      Result.is_error
+        (Bridge.Message.encode
+           (Editor_document (3L, Assistance (document, styled appearance))))));
   assert (
     String.equal
       (send (Dismiss_completion (2L, 9L)))
@@ -443,6 +529,34 @@ let%expect_test
     String.equal
       (send (Present_information (2L, 9L, Some range, Info.Expert.to_wire (Hover info))))
       "\x18\x03\x0b\x03doc\x02\x09\x02\x09\x01\x03\x04\x00\x02\xce\xbb");
+  let module Text = Gpuio.Text_content in
+  let span ~start_byte ~end_byte =
+    let foreground =
+      Gpuio.Color.rgba ~red:0x11 ~green:0x22 ~blue:0x33 ~alpha:0x44 |> ok
+    in
+    Text.Span.create ~start_byte ~end_byte ~foreground |> ok
+  in
+  let styled content = Info.Hover.create_styled content ~theme:Gpuio.Theme.default in
+  let hover =
+    Text.create "λ" ~spans:[ span ~start_byte:0 ~end_byte:2 ] |> ok |> styled |> ok
+  in
+  assert (
+    String.equal
+      (send (Present_information (2L, 9L, Some range, Info.Expert.to_wire (Hover hover))))
+      "\x18\x03\x0b\x03doc\x02\x09\x02\x09\x01\x03\x04\x02\x02\xce\xbb\x01\x00\x02\xfd\x44\x33\x22\x11");
+  let whole = span ~start_byte:0 ~end_byte:2 in
+  assert (Result.is_error (Text.create "\xff"));
+  assert (Result.is_error (Text.create "λ" ~spans:[ span ~start_byte:1 ~end_byte:2 ]));
+  assert (Result.is_error (Text.create "λ" ~spans:[ whole; whole ]));
+  let full = String.make Info.Hover.max_styled_text_bytes 'h' in
+  assert (Result.is_error (Info.Hover.create ~text:full));
+  assert (Result.is_ok (Text.create full |> ok |> styled));
+  List.iter
+    [ ""; "in\000valid"; full ^ "h" ]
+    ~f:(fun text -> assert (Result.is_error (Text.create text |> ok |> styled)));
+  let too_many = Info.Hover.max_spans + 1 in
+  let spans = List.init too_many ~f:(fun i -> span ~start_byte:i ~end_byte:(i + 1)) in
+  assert (Result.is_error (Text.create (String.make too_many 'h') ~spans |> ok |> styled));
   assert (String.equal (send Trigger_at_pointer) "\x18\x03\x0b\x03doc\x02\x0b");
   [%expect {| |}]
 ;;

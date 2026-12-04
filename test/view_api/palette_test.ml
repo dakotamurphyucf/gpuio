@@ -353,6 +353,21 @@ let%expect_test "palette content keeps native ownership and rejects interactive 
     ~f:(fun items -> assert (Result.is_error (View.with_palette_content plain ~items ())));
   assert (
     Result.is_error (View.with_palette_content (View.text "Not a palette") ~items:[] ()));
+  assert (Result.is_error (View.palette_query_chrome ~leading:button ()));
+  assert (
+    Result.is_error
+      (View.palette_query_chrome ~row_style:(Style.create_exn [ Direction Column ]) ()));
+  let query_chrome =
+    View.palette_query_chrome
+      ~leading:(View.text "Search")
+      ~trailing:button
+      ~field_style:(Style.create_exn [ Font_size 16. ])
+      ()
+    |> Or_error.ok_exn
+  in
+  let inline =
+    View.with_palette_content rich ~query_chrome ~items:[] () |> Or_error.ok_exn
+  in
   let oversized = View.column (List.init 4096 ~f:(Fn.const (View.text "x"))) in
   assert (Result.is_error (View.with_palette_content plain ~header:oversized ~items:[] ()));
   let reconciler = Reconciler.create window in
@@ -370,7 +385,7 @@ let%expect_test "palette content keeps native ownership and rejects interactive 
   in
   ignore (commit plain : Wire.Message.t option);
   List.iter
-    [ rich; View.with_palette_content rich ~items:[] () |> Or_error.ok_exn; rich ]
+    [ rich; inline; View.with_palette_content rich ~items:[] () |> Or_error.ok_exn; rich ]
     ~f:(fun view ->
       match commit view with
       | Some (Apply { operations; _ }) ->

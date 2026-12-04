@@ -126,6 +126,7 @@ pub struct Node {
     pub overlay_motion: bool,
     pub tooltip_motion: bool,
     pub window_region: Option<Arc<gpuio_protocol::window_region::Region>>,
+    pub row_actions: Option<gpuio_protocol::row_actions::Role>,
     pub placement_geometry: Option<gpuio_protocol::placement_geometry::Config>,
     pub sheet_insets: Option<gpuio_protocol::sheet_insets::Insets>,
     pub overlay: Option<Arc<OverlayConfig>>,
@@ -2216,10 +2217,9 @@ impl Plan<'_> {
         {
             return Err(ErrorCode::InvalidTree);
         }
-        let structural = |node: &Node| {
+        let structural_container = |node: &Node| {
             node.kind == Kind::Container
                 && node.text.is_empty()
-                && node.style.is_empty()
                 && node.handler.is_none()
                 && node.hover_handler.is_none()
                 && node.accessibility.is_none()
@@ -2231,6 +2231,7 @@ impl Plan<'_> {
                 && node.pointer.is_none()
                 && node.input_region.is_none()
                 && node.window_region.is_none()
+                && node.row_actions.is_none()
                 && node.placement.is_none()
                 && node.placement_geometry.is_none()
                 && node.split_button.is_none()
@@ -2241,19 +2242,50 @@ impl Plan<'_> {
                 && node.reveal.is_none()
                 && node.choice_appearance.is_none()
         };
-        if let Some(palette) = &root.palette
+        let structural = |node: &Node| structural_container(node) && node.style.is_empty();
+        let mut query_leading = None;
+        let palette_children = if let Some(palette) = &root.palette
             && !root.children.is_empty()
         {
-            if root.children.len() != 3 + palette.commands.len() {
+            let slot_count = 3 + palette.commands.len();
+            if !matches!(root.children.len().checked_sub(slot_count), Some(0 | 1)) {
                 return Err(ErrorCode::InvalidTree);
             }
-            for id in root.children.iter() {
+            let (content, extension) = root.children.split_at(slot_count);
+            for id in content {
                 let slot = self.node(*id)?;
                 if !structural(slot) || slot.children.len() > 1 {
                     return Err(ErrorCode::InvalidTree);
                 }
             }
-        }
+            if let Some(chrome) = extension.first() {
+                let chrome = self.node(*chrome)?;
+                let [leading, field, trailing] = &chrome.children[..] else {
+                    return Err(ErrorCode::InvalidTree);
+                };
+                let (leading, field, trailing) = (
+                    self.node(*leading)?,
+                    self.node(*field)?,
+                    self.node(*trailing)?,
+                );
+                if !structural_container(chrome)
+                    || !palette_query_style(&chrome.style, false)
+                    || !structural(leading)
+                    || leading.children.len() > 1
+                    || !structural_container(field)
+                    || !field.children.is_empty()
+                    || !palette_query_style(&field.style, true)
+                    || !structural(trailing)
+                    || trailing.children.len() > 1
+                {
+                    return Err(ErrorCode::InvalidTree);
+                }
+                query_leading = leading.children.first().copied();
+            }
+            Some(content)
+        } else {
+            None
+        };
         let menu_children = if let Some(menu) = &root.menu {
             let slots = &root.children[usize::from(menu.presentation.is_context())..];
             if !slots.is_empty() {
@@ -2317,7 +2349,7 @@ impl Plan<'_> {
                 }
             }
         }
-        let logical_children = if let Some(slots) = menu_children {
+        let logical_children = if let Some(slots) = menu_children.or(palette_children) {
             slots
         } else if root.tab_trailing {
             let config = root.choice.as_ref().ok_or(ErrorCode::InvalidTree)?;
@@ -2429,6 +2461,7 @@ impl Plan<'_> {
                 .map(|id| (*id, 1))
                 .collect()
         };
+        pending.extend(query_leading.map(|id| (id, 2)));
         let mut count = 0;
         while let Some((id, depth)) = pending.pop() {
             count += 1;
@@ -2451,6 +2484,7 @@ impl Plan<'_> {
                 || node.handler.is_some()
                 || node.hover_handler.is_some()
                 || node.window_region.is_some()
+                || node.row_actions.is_some()
                 || node.style.iter().any(|style| {
                     let fields: &[Field] = match style {
                         Style::Fields(fields) | Style::State(_, fields) => fields,
@@ -2498,6 +2532,7 @@ impl Plan<'_> {
             if slot.kind != Kind::Container
                 || slot.handler.is_some()
                 || slot.window_region.is_some()
+                || slot.row_actions.is_some()
                 || !slot.text.is_empty()
                 || slot.children.len() > 1
             {
@@ -2582,6 +2617,7 @@ impl Plan<'_> {
             | Op::SetTooltipMotion(id, ..)
             | Op::SetPlacementGeometry(id, ..)
             | Op::SetWindowRegion(id, ..)
+            | Op::SetRowActions(id, ..)
             | Op::SetSheetInsets(id, ..)
             | Op::SetOverlay(id, ..)
             | Op::SetPlacement(id, ..)
@@ -2794,6 +2830,7 @@ impl Plan<'_> {
                             overlay_motion: false,
                             tooltip_motion: false,
                             window_region: None,
+                            row_actions: None,
                             placement_geometry: None,
                             sheet_insets: None,
                             overlay: None,
@@ -4012,6 +4049,13 @@ impl Plan<'_> {
                 }
                 self.node_mut(*id)?.window_region = region.map(Arc::new);
             }
+            Op::SetRowActions(id, role) => {
+                if self.node(*id)?.kind != Kind::Container {
+                    return Err(ErrorCode::InvalidTree);
+                }
+                self.structural |= self.node(*id)?.row_actions != *role;
+                self.node_mut(*id)?.row_actions = *role;
+            }
             Op::SetSheetInsets(id, insets) => {
                 if self.node(*id)?.kind != Kind::FocusScope || insets.is_some_and(|n| !n.is_valid())
                 {
@@ -4268,17 +4312,39 @@ impl Plan<'_> {
     }
 
     fn validate_structure(&mut self) -> Result<usize, ErrorCode> {
+        use gpuio_protocol::row_actions::Role;
         let mut stack = Vec::new();
         if let Some(root) = self.root {
-            stack.push((root, None, 0));
+            stack.push((root, None, 0, None));
         }
         let mut seen = BTreeSet::new();
         let mut parents = Vec::new();
-        while let Some((id, parent, depth)) = stack.pop() {
+        let mut unpaired_rows = BTreeSet::new();
+        while let Some((id, parent, depth, mut row)) = stack.pop() {
             if depth > MAX_DEPTH || !seen.insert(id) {
                 return Err(ErrorCode::InvalidTree);
             }
             let node = self.node(id)?;
+            match node.row_actions {
+                Some(Role::Row(_)) => {
+                    unpaired_rows.insert(id);
+                    row = Some(id);
+                }
+                Some(Role::Strip) => {
+                    let paired = row.is_some_and(|row| unpaired_rows.remove(&row));
+                    if !paired
+                        || node.children.is_empty()
+                        || node.children.iter().any(|child| {
+                            !self.node(*child).is_ok_and(|child| {
+                                matches!(child.kind, Kind::Button | Kind::CommandButton)
+                            })
+                        })
+                    {
+                        return Err(ErrorCode::InvalidTree);
+                    }
+                }
+                None => {}
+            }
             if parent.is_none()
                 && node
                     .overlay
@@ -4346,10 +4412,10 @@ impl Plan<'_> {
             stack.extend(
                 node.children
                     .iter()
-                    .map(|child| (*child, Some(id), depth + 1)),
+                    .map(|child| (*child, Some(id), depth + 1, row)),
             );
         }
-        if seen.len() != self.node_count {
+        if seen.len() != self.node_count || !unpaired_rows.is_empty() {
             return Err(ErrorCode::InvalidTree);
         }
         for (id, parent) in parents {
@@ -4413,6 +4479,38 @@ fn validate_text(text: &str) -> Result<(), ErrorCode> {
     } else {
         Ok(())
     }
+}
+
+fn palette_query_style(style: &[Style], field: bool) -> bool {
+    style.iter().all(|style| {
+        let fields = match style {
+            Style::Fields(fields) => fields,
+            Style::State(1, fields) if field => fields,
+            _ => return false,
+        };
+        fields.iter().all(|property| match property {
+            Field::PaddingTop(_)
+            | Field::PaddingRight(_)
+            | Field::PaddingBottom(_)
+            | Field::PaddingLeft(_)
+            | Field::Background(_)
+            | Field::BorderColor(_)
+            | Field::BorderTopWidth(_)
+            | Field::BorderRightWidth(_)
+            | Field::BorderBottomWidth(_)
+            | Field::BorderLeftWidth(_)
+            | Field::TopLeftRadius(_)
+            | Field::TopRightRadius(_)
+            | Field::BottomLeftRadius(_)
+            | Field::BottomRightRadius(_) => true,
+            Field::MinHeight(_)
+            | Field::Foreground(_)
+            | Field::FontSize(_)
+            | Field::FontWeight(_) => field,
+            Field::RowGap(_) | Field::ColumnGap(_) => !field,
+            _ => false,
+        })
+    })
 }
 
 pub fn validate_style(style: &[Style]) -> Result<(), ErrorCode> {

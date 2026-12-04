@@ -166,6 +166,7 @@ pub enum Request {
     SetHighlights(Target, HighlightLayer, Vec<HighlightSpan>),
     Assistance(Handle, crate::editor_assistance::Request),
     Anchor(Handle, crate::editor_anchor::Request),
+    OpenWithLexical(String, String, Backing, Vec<HighlightSpan>),
 }
 
 impl Request {
@@ -180,7 +181,7 @@ impl Request {
 
     pub fn document(&self) -> Option<&Handle> {
         match self {
-            Self::Open(..) | Self::CancelChanges => None,
+            Self::Open(..) | Self::OpenWithLexical(..) | Self::CancelChanges => None,
             Self::Read(handle)
             | Self::PrepareSave(handle)
             | Self::AcknowledgeSave(handle, ..)
@@ -228,6 +229,7 @@ impl fmt::Debug for Request {
             Self::SetHighlights(..) => "SetHighlights",
             Self::Assistance(..) => "Assistance",
             Self::Anchor(..) => "Anchor",
+            Self::OpenWithLexical(..) => "OpenWithLexical",
         };
         formatter.write_str(name)
     }

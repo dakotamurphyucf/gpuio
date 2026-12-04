@@ -228,13 +228,16 @@ pub(super) fn element<T: 'static>(
                 pointer,
                 menu: false,
                 decoration: None,
+                details: None,
                 selected_style,
+                completion: None,
             },
             window,
         );
         base = base.child(
             deferred(super::popup::Surface {
                 geometry: None,
+                fit_within: None,
                 placement: Placement::default(),
                 trigger: popup_state.borrow().trigger.clone(),
                 content: popup.into_any_element(),

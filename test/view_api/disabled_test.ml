@@ -15,8 +15,8 @@ let%expect_test "disabled subtree capability agrees with the native host" =
     print_endline "");
   [%expect
     {|
-    0008fc0000000000004000
-    0008fcffffffffffffff7f
+    000bfc0000000000004000
+    000bfcffffffffffffff7f
     |}]
 ;;
 

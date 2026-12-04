@@ -99,7 +99,7 @@ let%expect_test "invalid generations, unbounded envelopes and trailing bytes fai
     true |}]
 ;;
 
-let%expect_test "source editor retains its tag and requires bridge epoch seven" =
+let%expect_test "source editor retains its tag across the current exact bridge handshake" =
   let source =
     let handler = Handler_id.create ~slot:0L ~generation:1L |> Or_error.ok_exn in
     Wire.Message.Apply
@@ -122,9 +122,10 @@ let%expect_test "source editor retains its tag and requires bridge epoch seven" 
   let welcome ~protocol_version =
     Wire.validate_welcome ~protocol_version ~available_capabilities:Wire.capabilities
   in
-  print_s [%sexp (Result.is_ok (welcome ~protocol_version:7L) : bool)];
-  print_s [%sexp (Result.is_ok (welcome ~protocol_version:8L) : bool)];
-  print_s [%sexp (Result.is_ok (welcome ~protocol_version:9L) : bool)];
+  let current = Wire.version in
+  print_s [%sexp (Result.is_ok (welcome ~protocol_version:Int64.(current - 1L)) : bool)];
+  print_s [%sexp (Result.is_ok (welcome ~protocol_version:current) : bool)];
+  print_s [%sexp (Result.is_ok (welcome ~protocol_version:Int64.(current + 1L)) : bool)];
   [%expect
     {|
     false

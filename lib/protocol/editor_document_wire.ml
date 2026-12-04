@@ -379,35 +379,138 @@ module Assistance = struct
     let max_replacement_bytes = 16_384
     let max_payload_bytes = 65_536
 
-    let valid t =
-      let length = String.length t.label in
+    let valid_line text ~max_bytes =
+      let length = String.length text in
       length > 0
-      && length <= max_label_bytes
-      && Stdlib.String.is_valid_utf_8 t.label
-      && (not (String.exists t.label ~f:(fun c -> Char.to_int c < 32)))
+      && length <= max_bytes
+      && Stdlib.String.is_valid_utf_8 text
+      && not (String.exists text ~f:(fun c -> Char.to_int c < 32))
+    ;;
+
+    let valid t =
+      valid_line t.label ~max_bytes:max_label_bytes
       && String.length t.edit.replacement <= max_replacement_bytes
       && Edit.valid_batch [ t.edit ]
       && valid_selection t.selection
     ;;
 
-    let valid_batch candidates =
+    let payload_bytes t = String.length t.label + String.length t.edit.replacement
+
+    let check_batch items ~valid ~bytes =
       let rec loop count remaining = function
         | [] -> count > 0
-        | candidate :: rest ->
-          let bytes =
-            String.length candidate.label + String.length candidate.edit.replacement
-          in
+        | item :: rest ->
+          let item_bytes = bytes item in
           count < max_candidates
-          && bytes <= remaining
-          && valid candidate
-          && loop (count + 1) (remaining - bytes) rest
+          && item_bytes <= remaining
+          && valid item
+          && loop (count + 1) (remaining - item_bytes) rest
       in
-      loop 0 max_payload_bytes candidates
+      loop 0 max_payload_bytes items
+    ;;
+
+    let valid_batch candidates = check_batch candidates ~valid ~bytes:payload_bytes
+    let valid_candidate = valid
+
+    module Described = struct
+      type candidate = t [@@deriving bin_io, equal]
+
+      type t =
+        { candidate : candidate
+        ; detail : string option
+        }
+      [@@deriving bin_io, equal]
+
+      let max_detail_bytes = 128
+
+      let valid t =
+        valid_candidate t.candidate
+        && Option.for_all t.detail ~f:(valid_line ~max_bytes:max_detail_bytes)
+      ;;
+
+      let valid_batch candidates =
+        check_batch candidates ~valid ~bytes:(fun t ->
+          payload_bytes t.candidate
+          + Option.value_map t.detail ~default:0 ~f:String.length)
+      ;;
+    end
+  end
+
+  module Completion_appearance = struct
+    module Placement = struct
+      type t =
+        | Caret
+        | Caret_or_editor_strip
+      [@@deriving bin_io, equal]
+    end
+
+    type t =
+      { choice : Choice_appearance_wire.t
+      ; label : string
+      ; inset : float
+      ; max_height : float
+      ; heading_style : Style_wire.Style.t list
+      ; detail_style : Style_wire.Style.t list
+      ; heading_icon : Resource_id.t option
+      }
+    [@@deriving bin_io, equal]
+
+    let text_field ~max_font : Style_wire.Field.t -> bool = function
+      | Foreground (Rgba value) -> Int64.(value >= 0L && value <= 0xffff_ffffL)
+      | Font_size size -> Float.(size >= 8. && size <= max_font)
+      | Font_family name -> Completion.valid_line name ~max_bytes:128
+      | Font_weight weight -> Int64.(weight >= 100L && weight <= 900L)
+      | _ -> false
+    ;;
+
+    let decoration_field : Style_wire.Field.t -> bool = function
+      | Background _
+      | Foreground _
+      | Opacity _
+      | Border_color _
+      | Shadows _
+      | Top_left_radius _
+      | Top_right_radius _
+      | Bottom_left_radius _
+      | Bottom_right_radius _
+      | Cursor _ -> true
+      | _ -> false
+    ;;
+
+    let style_fields ~states ~valid styles =
+      List.for_all styles ~f:(function
+        | Style_wire.Style.Fields fields -> List.for_all fields ~f:valid
+        | State (state, fields) ->
+          List.mem states state ~equal:Int64.equal && List.for_all fields ~f:valid
+        | _ -> false)
+    ;;
+
+    let valid t =
+      let row_font = Float.min 18. (t.choice.row_height -. 4.) in
+      let text_style ~max_font styles =
+        List.length styles <= 8
+        && style_fields ~states:[] ~valid:(text_field ~max_font) styles
+      in
+      Completion.valid_line t.label ~max_bytes:256
+      && Float.(is_finite t.inset && t.inset >= 0. && t.inset <= 24.)
+      && Float.(is_finite t.max_height && t.max_height <= 1024.)
+      && Float.(t.choice.row_height >= 16. && t.choice.row_height <= 128.)
+      && Float.(t.max_height >= 29. + (2. * t.inset) + t.choice.row_height)
+      && style_fields ~states:[ 2L ] ~valid:decoration_field t.choice.popup_style
+      && style_fields
+           ~states:[ 1L; 2L; 3L; 6L; 7L ]
+           ~valid:(fun field ->
+             decoration_field field || text_field ~max_font:row_font field)
+           t.choice.option_style
+      && text_style ~max_font:12. t.heading_style
+      && text_style ~max_font:row_font t.detail_style
     ;;
   end
 
   module Information = struct
     let max_hover_bytes = 4_096
+    let max_styled_hover_bytes = 8_192
+    let max_hover_spans = 256
     let max_label_bytes = 1_024
     let max_documentation_bytes = 4_096
     let max_parameters = 16
@@ -423,6 +526,12 @@ module Assistance = struct
     ;;
 
     let valid_hover = valid_text ~max_bytes:max_hover_bytes
+
+    let valid_styled_hover (content : Text_content_wire.t) =
+      valid_text ~max_bytes:max_styled_hover_bytes content.text
+      && List.length content.spans <= max_hover_spans
+      && Text_content_wire.valid content
+    ;;
 
     module Parameter = struct
       type t =
@@ -504,11 +613,13 @@ module Assistance = struct
     type t =
       | Hover of string
       | Signature_help of Signatures.t
+      | Styled_hover of Text_content_wire.t
     [@@deriving bin_io, equal]
 
     let valid = function
       | Hover text -> valid_hover text
       | Signature_help values -> Signatures.valid values
+      | Styled_hover content -> valid_styled_hover content
     ;;
   end
 
@@ -533,6 +644,15 @@ module Assistance = struct
       | Present_information of int64 * int64 * Range.t option * Information.t
       | Dismiss_information of int64 * int64
       | Trigger_at_pointer
+      | Present_described_completion of int64 * int64 * Completion.Described.t list
+      | Present_completion_with_editor_strip of
+          int64 * int64 * Completion.Described.t list
+      | Present_styled_completion of
+          int64
+          * int64
+          * Completion_appearance.Placement.t
+          * Completion_appearance.t
+          * Completion.Described.t list
     [@@deriving bin_io, equal]
 
     let valid = function
@@ -548,6 +668,15 @@ module Assistance = struct
       | Present_completion (view_generation, request_id, candidates) ->
         Int64.(view_generation > 0L && request_id > 0L)
         && Completion.valid_batch candidates
+      | Present_described_completion (view_generation, request_id, candidates)
+      | Present_completion_with_editor_strip (view_generation, request_id, candidates) ->
+        Int64.(view_generation > 0L && request_id > 0L)
+        && Completion.Described.valid_batch candidates
+      | Present_styled_completion (view_generation, request_id, _, appearance, candidates)
+        ->
+        Int64.(view_generation > 0L && request_id > 0L)
+        && Completion_appearance.valid appearance
+        && Completion.Described.valid_batch candidates
       | Present_information (view_generation, request_id, range, content) ->
         Int64.(view_generation > 0L && request_id > 0L)
         && Option.for_all range ~f:Range.valid
@@ -698,6 +827,7 @@ module Request = struct
     | Set_highlights of Target.t * Highlight.Layer.t * Highlight.Span.t list
     | Assistance of Handle.t * Assistance.Request.t
     | Anchor of Handle.t * Anchor.Request.t
+    | Open_with_lexical of string * string * Backing.t * Highlight.Span.t list
   [@@deriving bin_io, equal]
 
   let sexp_of_t = function
@@ -714,6 +844,7 @@ module Request = struct
     | Set_highlights _ -> Atom "Set_highlights"
     | Assistance _ -> Atom "Assistance"
     | Anchor _ -> Atom "Anchor"
+    | Open_with_lexical _ -> Atom "Open_with_lexical"
   ;;
 
   let valid = function
@@ -725,6 +856,7 @@ module Request = struct
     | Assistance (handle, request) ->
       Handle.valid handle && Assistance.Request.valid request
     | Anchor (handle, request) -> Handle.valid handle && Anchor.Request.valid request
+    | Open_with_lexical (_, _, _, spans) -> Highlight.valid spans
     | Open _
     | Read _
     | Prepare_save _

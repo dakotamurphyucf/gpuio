@@ -45,8 +45,8 @@ let diagnostics =
   |> ok
 ;;
 
-let completions =
-  let candidate label =
+let completion_batch ~describe =
+  let candidate ~detail label =
     let replacement = Document.Contents.of_string label |> ok in
     let edit =
       Document.Edit.create ~byte_start:argument ~byte_end:(argument + 1) ~replacement
@@ -54,10 +54,22 @@ let completions =
     in
     let head = argument + String.length label in
     let selection = Gpuio.Text_input.Selection.create ~anchor:head ~head |> ok in
-    Completion.Candidate.create ~label ~edit ~selection |> ok
+    (if describe
+     then Completion.Candidate.create_with_detail ~label ~detail ~edit ~selection
+     else Completion.Candidate.create ~label ~edit ~selection)
+    |> ok
   in
-  Completion.Batch.create [ candidate "constant"; candidate replacement ] |> ok
+  Completion.Batch.create
+    [ candidate
+        "constant"
+        ~detail:"A long captured declaration detail that leaves the identifier visible"
+    ; candidate replacement ~detail:"Captured declaration"
+    ]
+  |> ok
 ;;
+
+let plain_completions = completion_batch ~describe:false
+let completions = completion_batch ~describe:true
 
 let hover byte =
   Option.some_if

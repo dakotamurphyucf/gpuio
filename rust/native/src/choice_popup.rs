@@ -3,8 +3,8 @@
 use super::choice;
 use gpui::canvas;
 use gpui::{
-    App, Bounds, Div, EntityId, FocusHandle, Pixels, Stateful, UniformListScrollHandle, Window,
-    div, prelude::*, px, rgba,
+    App, Bounds, Div, EntityId, FocusHandle, Pixels, Size, Stateful, UniformListScrollHandle,
+    Window, div, prelude::*, px, relative, rgba, size,
 };
 use gpuio_protocol::v1::*;
 use std::{
@@ -12,6 +12,146 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+
+const FIT_MARGINS: Pixels = px(16.);
+const POPUP_BORDERS: Pixels = px(2.);
+const HEADING_HEIGHT: Pixels = px(23.);
+const OPTION_PADDING: Pixels = px(8.);
+const DETAIL_GAP: Pixels = px(8.);
+const DETAIL_FRACTION: f32 = 0.42;
+const MINIMUM_LABEL_WIDTH: Pixels = px(32.);
+
+#[derive(Clone, Copy, Default)]
+pub(super) enum Layout {
+    #[default]
+    Choice,
+    Completion {
+        inset: Pixels,
+        max_height: Pixels,
+    },
+}
+
+impl Layout {
+    pub(super) fn completion(appearance: &gpuio_protocol::editor_completion::Appearance) -> Self {
+        Self::Completion {
+            inset: px(appearance.inset as f32),
+            max_height: px(appearance.max_height as f32),
+        }
+    }
+
+    // Surface already reserves 8 logical pixels per edge. The styled
+    // completion adds 4 more horizontally, while keeping the vertical room.
+    fn horizontal_fit_inset(self) -> Pixels {
+        match self {
+            Self::Choice => px(0.),
+            Self::Completion { .. } => px(4.),
+        }
+    }
+
+    pub(super) fn fit_bounds(self, mut viewport: gpui::Bounds<Pixels>) -> gpui::Bounds<Pixels> {
+        let inset = self.horizontal_fit_inset();
+        viewport.origin.x += inset;
+        viewport.size.width -= inset * 2.;
+        viewport
+    }
+
+    fn panel_inset(self) -> Pixels {
+        match self {
+            Self::Choice => px(0.),
+            Self::Completion { inset, .. } => inset,
+        }
+    }
+
+    fn heading_height(self, described: bool) -> Pixels {
+        match self {
+            Self::Completion { .. } => {
+                px(gpuio_protocol::editor_completion::Appearance::HEADING_HEIGHT)
+            }
+            Self::Choice if described => HEADING_HEIGHT,
+            Self::Choice => px(0.),
+        }
+    }
+
+    fn row_padding(self) -> Pixels {
+        match self {
+            Self::Choice => OPTION_PADDING,
+            Self::Completion { .. } => px(6.),
+        }
+    }
+
+    fn detail_gap(self) -> Pixels {
+        match self {
+            Self::Choice => DETAIL_GAP,
+            Self::Completion { .. } => px(5.),
+        }
+    }
+
+    fn detail_fraction(self) -> f32 {
+        match self {
+            Self::Choice => DETAIL_FRACTION,
+            Self::Completion { .. } => 0.5,
+        }
+    }
+
+    pub(super) fn minimum_popup_width(self, described: bool) -> Pixels {
+        let option_content = if described {
+            (MINIMUM_LABEL_WIDTH + self.detail_gap()) * (1. - self.detail_fraction()).recip()
+        } else {
+            MINIMUM_LABEL_WIDTH
+        };
+        POPUP_BORDERS + (self.panel_inset() + self.row_padding()) * 2. + option_content
+    }
+
+    pub(super) fn minimum_row_viewport(self, row_height: Pixels, described: bool) -> Size<Pixels> {
+        size(
+            FIT_MARGINS + self.horizontal_fit_inset() * 2. + self.minimum_popup_width(described),
+            FIT_MARGINS
+                + POPUP_BORDERS
+                + self.panel_inset() * 2.
+                + self.heading_height(described)
+                + row_height,
+        )
+    }
+
+    fn popup_height(self, viewport_height: Pixels) -> Pixels {
+        let available = (viewport_height - FIT_MARGINS).max(px(1.));
+        match self {
+            Self::Choice => available,
+            Self::Completion { max_height, .. } => available.min(max_height),
+        }
+    }
+
+    fn list_height(
+        self,
+        viewport_height: Pixels,
+        row: Pixels,
+        count: usize,
+        described: bool,
+    ) -> Pixels {
+        let available = (self.popup_height(viewport_height)
+            - POPUP_BORDERS
+            - self.panel_inset() * 2.
+            - self.heading_height(described))
+        .max(px(1.));
+        match self {
+            Self::Choice => (row * count as f32).min(available),
+            Self::Completion { .. } => {
+                // A hit row must be painted completely. The list scrolls to reveal more.
+                let visible_rows = (f32::from(available) / f32::from(row)).floor() as usize;
+                row * count.min(visible_rows) as f32
+            }
+        }
+    }
+}
+
+#[cfg(feature = "native-tests")]
+#[derive(Clone, Copy)]
+pub(super) struct OptionProbe {
+    pub(super) bounds: Bounds<Pixels>,
+    #[cfg(all(test, feature = "native-image-tests"))]
+    pub(super) paint_clip: Bounds<Pixels>,
+    pub(super) color: gpui::Hsla,
+}
 
 #[derive(Default)]
 pub(super) struct State {
@@ -25,8 +165,7 @@ pub(super) struct State {
     pub(super) trigger: Rc<Cell<Bounds<Pixels>>>,
     pub(super) popup_bounds: Rc<Cell<Bounds<Pixels>>>,
     #[cfg(feature = "native-tests")]
-    pub(super) option_probes:
-        Rc<RefCell<std::collections::BTreeMap<String, super::native_test::Probe>>>,
+    pub(super) option_probes: Rc<RefCell<std::collections::BTreeMap<String, OptionProbe>>>,
 }
 impl State {
     #[cfg(feature = "native-tests")]
@@ -76,6 +215,13 @@ pub(super) type Decoration = Rc<dyn Fn(usize, &mut Window, &mut App) -> Option<g
 
 pub(super) type Choose = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
+pub(super) struct CompletionChrome {
+    pub layout: Layout,
+    pub heading_style: gpui::StyleRefinement,
+    pub detail_style: gpui::StyleRefinement,
+    pub icon: Option<gpui::AnyElement>,
+}
+
 pub(super) struct Render<'a> {
     pub config: &'a Arc<ChoiceConfig>,
     pub appearance: Arc<ChoiceAppearance>,
@@ -87,10 +233,24 @@ pub(super) struct Render<'a> {
     pub pointer: bool,
     pub menu: bool,
     pub decoration: Option<Decoration>,
+    pub details: Option<Arc<[Option<String>]>>,
     pub selected_style: Option<gpui::StyleRefinement>,
+    pub completion: Option<CompletionChrome>,
 }
 
 pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
+    element_within(
+        render,
+        window,
+        crate::window_frame::content_bounds(window).size,
+    )
+}
+
+pub(super) fn element_within(
+    render: Render<'_>,
+    window: &Window,
+    viewport: gpui::Size<gpui::Pixels>,
+) -> Stateful<Div> {
     let Render {
         config,
         appearance,
@@ -102,7 +262,9 @@ pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
         pointer,
         menu,
         decoration,
+        details,
         selected_style,
+        completion,
     } = render;
     let dark = matches!(
         window.appearance(),
@@ -111,18 +273,30 @@ pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
     let background = rgba(if dark { 0x242424ff } else { 0xffffffff });
     let foreground = rgba(if dark { 0xf0f0f0ff } else { 0x202020ff });
     let active_color = rgba(if dark { 0x385477ff } else { 0xdbeaffff });
+    let detail_color = rgba(if dark { 0xc1cad7ff } else { 0x475569ff });
     #[cfg(feature = "native-tests")]
     state.borrow().option_probes.borrow_mut().clear();
     let options = config.clone();
     let option_state = state.clone();
     let scroll = state.borrow().scroll.clone();
     let count = config.items.len();
+    let described = details.is_some();
+    let layout = completion
+        .as_ref()
+        .map_or(Layout::Choice, |chrome| chrome.layout);
+    let heading_height = layout.heading_height(described);
+    let detail_style = completion
+        .as_ref()
+        .map(|chrome| chrome.detail_style.clone());
     #[cfg(feature = "native-tests")]
     let rendered = state.borrow().rendered_options.clone();
     let option_appearance = appearance.clone();
-    let list_height = px((count.clamp(1, appearance.max_visible_rows as usize) as f64
-        * appearance.row_height) as f32)
-    .min((crate::window_frame::content_bounds(window).size.height - px(18.)).max(px(1.)));
+    let list_height = layout.list_height(
+        viewport.height,
+        px(appearance.row_height as f32),
+        count.clamp(1, appearance.max_visible_rows as usize),
+        described,
+    );
     let list = gpui::uniform_list("options", count, move |range, window, cx| {
         #[cfg(feature = "native-tests")]
         rendered.set(range.len());
@@ -134,7 +308,7 @@ pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
                 let mut row = div()
                     .id(gpui::SharedString::from(item.id.clone()))
                     .h(px(option_appearance.row_height as f32))
-                    .px(px(8.))
+                    .px(layout.row_padding())
                     .flex()
                     .items_center()
                     .overflow_hidden()
@@ -144,6 +318,9 @@ pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
                         gpui::Role::ListBoxOption
                     })
                     .aria_label(item.label.clone());
+                if let Layout::Completion { .. } = layout {
+                    row = row.text_size(px(11.)).line_height(relative(1.2));
+                }
                 if fill_rows {
                     row = row.w_full();
                 }
@@ -196,7 +373,40 @@ pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
                 {
                     row = row.child(element);
                 }
-                row = row.child(gpui::SharedString::from(item.label.clone()));
+                let label = gpui::SharedString::from(item.label.clone());
+                let bounded_label = |label| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(label)
+                };
+                let detail = details.as_ref().and_then(|rows| rows.get(index)?.as_ref());
+                row = if let Some(detail) = detail {
+                    let mut support = div()
+                        .max_w(relative(layout.detail_fraction()))
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_right()
+                        .text_size(px(11.))
+                        .text_color(detail_color)
+                        .child(gpui::SharedString::from(detail.clone()));
+                    if let Some(style) = &detail_style {
+                        gpui::Refineable::refine(support.style(), style);
+                    }
+                    row.aria_description(detail.clone())
+                        .gap(layout.detail_gap())
+                        .child(bounded_label(label))
+                        .child(support)
+                } else if matches!(layout, Layout::Completion { .. }) {
+                    row.child(bounded_label(label))
+                } else {
+                    row.child(label)
+                };
                 if item.disabled {
                     row = row.opacity(0.5);
                     gpui::Refineable::refine(
@@ -246,12 +456,14 @@ pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
                     let id = item.id.clone();
                     row = row.child(
                         canvas(
-                            |bounds, _, _| bounds,
-                            move |_, bounds, window, _| {
+                            |_, _, _| (),
+                            move |bounds, (), window, _| {
                                 probes.borrow_mut().insert(
                                     id,
-                                    super::native_test::Probe {
+                                    OptionProbe {
                                         bounds,
+                                        #[cfg(all(test, feature = "native-image-tests"))]
+                                        paint_clip: window.content_mask().bounds,
                                         color: window.text_style().color,
                                     },
                                 );
@@ -282,10 +494,10 @@ pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
     .h(list_height);
     let outside_state = state.clone();
     let trigger = state.borrow().trigger.clone();
-    let width = (crate::window_frame::content_bounds(window).size.width - px(16.))
+    let width = (viewport.width - FIT_MARGINS)
         .max(px(1.))
         .min(px(appearance.popup_width as f32));
-    let height = (crate::window_frame::content_bounds(window).size.height - px(16.)).max(px(1.));
+    let height = layout.popup_height(viewport.height);
     let mut popup = div()
         .id("choice-popup")
         .role(if menu {
@@ -301,11 +513,44 @@ pub(super) fn element(render: Render<'_>, window: &Window) -> Stateful<Div> {
         .border_color(active_color)
         .w(width)
         .max_h(height)
+        .p(layout.panel_inset())
         .overflow_hidden()
         .on_mouse_down_out(move |event, _, cx| {
             if !trigger.get().contains(&event.position) {
                 outside_state.borrow_mut().open = false;
                 cx.notify(owner);
+            }
+        })
+        .when(heading_height > px(0.), |popup| {
+            let mut heading = div()
+                .h(heading_height)
+                .px(if completion.is_some() { px(4.) } else { px(8.) })
+                .flex()
+                .items_center()
+                .text_size(px(11.))
+                .font_weight(gpui::FontWeight::SEMIBOLD);
+            let label = gpui::SharedString::from(config.label.clone());
+            match completion {
+                None => popup.child(heading.child(label)),
+                Some(chrome) => {
+                    gpui::Refineable::refine(heading.style(), &chrome.heading_style);
+                    popup.child(
+                        heading
+                            .pt(px(5.))
+                            .pb(px(8.))
+                            .line_height(relative(1.2))
+                            .gap(px(7.))
+                            .children(chrome.icon)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(label),
+                            ),
+                    )
+                }
             }
         })
         .child(if count == 0 {

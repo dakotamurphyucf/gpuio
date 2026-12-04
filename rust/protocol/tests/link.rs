@@ -6,8 +6,8 @@ fn links_have_a_distinct_negotiated_capability() {
     assert_eq!(CAP_LINKS, 1_i64 << 48);
     assert_eq!(CAPABILITIES, i64::MAX);
     for (required, expected) in [
-        (CAP_LINKS, "0008fc0000000000000100"),
-        (CAPABILITIES, "0008fcffffffffffffff7f"),
+        (CAP_LINKS, "000bfc0000000000000100"),
+        (CAPABILITIES, "000bfcffffffffffffff7f"),
     ] {
         let hello = Message::Hello(VERSION, required);
         let mut bytes = vec![];

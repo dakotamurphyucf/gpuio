@@ -773,6 +773,13 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    /// Omit this element's physical pointer hitbox while retaining keyboard
+    /// focus and semantic actions. Apply separately to interactive children.
+    fn without_pointer_hitbox(mut self) -> Self {
+        self.interactivity().suppress_pointer_hitbox = true;
+        self
+    }
+
     /// Set whether this element is a tab stop.
     ///
     /// When false, the element remains in tab-index order but cannot be reached via keyboard navigation.
@@ -2152,6 +2159,7 @@ pub struct Interactivity {
     pub(crate) tooltip_show_delay: Option<Duration>,
     pub(crate) window_control: Option<WindowControlArea>,
     pub(crate) hitbox_behavior: HitboxBehavior,
+    pub(crate) suppress_pointer_hitbox: bool,
     pub(crate) tab_index: Option<isize>,
     pub(crate) tab_group: bool,
     pub(crate) tab_stop: bool,
@@ -2204,11 +2212,14 @@ impl Interactivity {
                 let mut element_state =
                     element_state.map(|element_state| element_state.unwrap_or_default());
 
-                if let Some(element_state) = element_state.as_ref()
-                    && cx.has_active_drag()
+                if let Some(element_state) = element_state.as_mut()
+                    && (cx.has_active_drag() || self.suppress_pointer_hitbox)
                 {
                     if let Some(pending_mouse_down) = element_state.pending_mouse_down.as_ref() {
                         *pending_mouse_down.borrow_mut() = None;
+                    }
+                    if self.suppress_pointer_hitbox {
+                        element_state.active_tooltip.take();
                     }
                     if let Some(clicked_state) = element_state.clicked_state.as_ref() {
                         *clicked_state.borrow_mut() = ElementClickedState::default();
@@ -2377,6 +2388,9 @@ impl Interactivity {
     }
 
     fn should_insert_hitbox(&self, style: &Style, window: &Window, cx: &App) -> bool {
+        if self.suppress_pointer_hitbox {
+            return false;
+        }
         self.hitbox_behavior != HitboxBehavior::Normal
             || self.window_control.is_some()
             || style.mouse_cursor.is_some()
@@ -2599,6 +2613,15 @@ impl Interactivity {
                                                 input_visible,
                                             );
                                         }
+                                        if input_visible
+                                            && (hitbox.is_some() || self.suppress_pointer_hitbox)
+                                        {
+                                            self.paint_keyboard_click(
+                                                bounds,
+                                                element_state.as_mut(),
+                                                window,
+                                            );
+                                        }
                                         if let Some(hitbox) = hitbox {
                                             #[cfg(debug_assertions)]
                                             self.paint_debug_info(
@@ -2808,12 +2831,6 @@ impl Interactivity {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let is_focused = self
-            .tracked_focus_handle
-            .as_ref()
-            .map(|handle| handle.is_focused(window))
-            .unwrap_or(false);
-
         // If this element can be focused, register a mouse down listener
         // that will automatically transfer focus when hitting the element.
         // This behavior can be suppressed by using `cx.prevent_default()`.
@@ -2992,11 +3009,6 @@ impl Interactivity {
                     .get_or_insert_with(Default::default)
                     .clone();
 
-                let pending_keyboard_down = element_state
-                    .pending_keyboard_down
-                    .get_or_insert_with(Default::default)
-                    .clone();
-
                 let clicked_state = element_state
                     .clicked_state
                     .get_or_insert_with(Default::default)
@@ -3061,73 +3073,6 @@ impl Interactivity {
                         }
                     }
                 });
-
-                if is_focused {
-                    // Record the focus generation at which an enter/space key
-                    // down event happened on this element. The next key up
-                    // event will be mapped to a click event if both of the
-                    // following are true:
-                    // - no other key events happen in between
-                    // - the focus generation is the same (implying focus did not move)
-                    //
-                    // This design avoids an ABA problem that happens if you
-                    // store the focus handle that registered the keypress.
-                    window.on_key_event({
-                        let pending_keyboard_down = pending_keyboard_down.clone();
-                        move |event: &KeyDownEvent, phase, window, _cx| {
-                            if phase.bubble() && !window.default_prevented() {
-                                let stroke = &event.keystroke;
-                                let is_activation_key = (stroke.key.eq("enter")
-                                    || stroke.key.eq("space"))
-                                    && !stroke.modifiers.modified();
-                                *pending_keyboard_down.borrow_mut() =
-                                    is_activation_key.then_some(window.focus_generation);
-                            }
-                        }
-                    });
-
-                    // Press enter, space to trigger click, when the element is focused.
-                    window.on_key_event({
-                        let click_listeners = click_listeners.clone();
-                        let hitbox = hitbox.clone();
-                        move |event: &KeyUpEvent, phase, window, cx| {
-                            if phase.bubble() && !window.default_prevented() {
-                                let stroke = &event.keystroke;
-                                let keyboard_button = if stroke.key.eq("enter") {
-                                    Some(KeyboardButton::Enter)
-                                } else if stroke.key.eq("space") {
-                                    Some(KeyboardButton::Space)
-                                } else {
-                                    None
-                                };
-
-                                if let Some(button) = keyboard_button
-                                    && !stroke.modifiers.modified()
-                                {
-                                    let pending =
-                                        std::mem::take(&mut *pending_keyboard_down.borrow_mut());
-                                    if pending != Some(window.focus_generation) {
-                                        return;
-                                    }
-
-                                    let click_event = ClickEvent::Keyboard(KeyboardClickEvent {
-                                        button,
-                                        bounds: hitbox.bounds,
-                                    });
-
-                                    for listener in &click_listeners {
-                                        listener(&click_event, window, cx);
-                                    }
-                                } else {
-                                    // Releasing any other key mid-press means
-                                    // this isn't a clean activation, so cancel
-                                    // the pending keydown.
-                                    *pending_keyboard_down.borrow_mut() = None;
-                                }
-                            }
-                        }
-                    });
-                }
 
                 window.on_mouse_event({
                     let mut captured_mouse_down = None;
@@ -3313,6 +3258,88 @@ impl Interactivity {
                 });
             }
         }
+    }
+
+    fn paint_keyboard_click(
+        &self,
+        bounds: Bounds<Pixels>,
+        element_state: Option<&mut InteractiveElementState>,
+        window: &mut Window,
+    ) {
+        if self.click_listeners.is_empty()
+            || !self
+                .tracked_focus_handle
+                .as_ref()
+                .is_some_and(|focus_handle| focus_handle.is_focused(window))
+        {
+            return;
+        }
+        let Some(element_state) = element_state else {
+            return;
+        };
+        let pending_keyboard_down = element_state
+            .pending_keyboard_down
+            .get_or_insert_with(Default::default)
+            .clone();
+        let click_listeners = self.click_listeners.clone();
+        // Record the focus generation at which an enter/space key
+        // down event happened on this element. The next key up
+        // event will be mapped to a click event if both of the
+        // following are true:
+        // - no other key events happen in between
+        // - the focus generation is the same (implying focus did not move)
+        //
+        // This design avoids an ABA problem that happens if you
+        // store the focus handle that registered the keypress.
+        window.on_key_event({
+            let pending_keyboard_down = pending_keyboard_down.clone();
+            move |event: &KeyDownEvent, phase, window, _cx| {
+                if phase.bubble() && !window.default_prevented() {
+                    let stroke = &event.keystroke;
+                    let is_activation_key = (stroke.key.eq("enter") || stroke.key.eq("space"))
+                        && !stroke.modifiers.modified();
+                    *pending_keyboard_down.borrow_mut() =
+                        is_activation_key.then_some(window.focus_generation);
+                }
+            }
+        });
+
+        // Press enter, space to trigger click, when the element is focused.
+        window.on_key_event({
+            move |event: &KeyUpEvent, phase, window, cx| {
+                if phase.bubble() && !window.default_prevented() {
+                    let stroke = &event.keystroke;
+                    let keyboard_button = if stroke.key.eq("enter") {
+                        Some(KeyboardButton::Enter)
+                    } else if stroke.key.eq("space") {
+                        Some(KeyboardButton::Space)
+                    } else {
+                        None
+                    };
+
+                    if let Some(button) = keyboard_button
+                        && !stroke.modifiers.modified()
+                    {
+                        let pending = std::mem::take(&mut *pending_keyboard_down.borrow_mut());
+                        if pending != Some(window.focus_generation) {
+                            return;
+                        }
+
+                        let click_event =
+                            ClickEvent::Keyboard(KeyboardClickEvent { button, bounds });
+
+                        for listener in &click_listeners {
+                            listener(&click_event, window, cx);
+                        }
+                    } else {
+                        // Releasing any other key mid-press means
+                        // this isn't a clean activation, so cancel
+                        // the pending keydown.
+                        *pending_keyboard_down.borrow_mut() = None;
+                    }
+                }
+            }
+        });
     }
 
     fn paint_keyboard_listeners(&mut self, window: &mut Window, _cx: &mut App) {

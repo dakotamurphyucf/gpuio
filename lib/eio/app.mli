@@ -270,6 +270,7 @@ end
 
 module Expert : sig
   val owns_window : t -> Window.t -> bool
+  val owns_asset : t -> Gpuio.Asset.Handle.t -> bool
 
   val editor_document
     :  t

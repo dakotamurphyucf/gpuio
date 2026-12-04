@@ -15,7 +15,7 @@ use serde::Deserialize;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::Range;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use sum_tree::Bias;
 use unicode_segmentation::*;
 
@@ -440,6 +440,7 @@ pub struct InputBaseState<M: InputModeKind> {
     /// The marked range is the temporary insert text on IME typing.
     pub(super) ime_marked_range: Option<CursorSelection>,
     pub(super) last_layout: Option<LastLayout>,
+    pub(super) anchor_prepaint: Weak<Cell<Option<bool>>>,
     pub(super) last_cursor: Option<usize>,
     /// The input container bounds
     pub(super) input_bounds: Bounds<Pixels>,
@@ -832,6 +833,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             number_max: None,
             mode: LayoutMode::default(),
             last_layout: None,
+            anchor_prepaint: Weak::new(),
             last_bounds: None,
             last_selected_range: None,
             last_layout_scroll_offset: Point::default(),
@@ -4086,6 +4088,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         range: &Range<usize>,
         window: &Window,
     ) -> Result<Bounds<Pixels>, BridgeAnchorUnavailable> {
+        self.bridge_anchor_geometry(range, window)
+            .map(|(bounds, _)| bounds)
+    }
+
+    /// Visible source viewport from the current completed editor paint.
+    pub fn bridge_anchor_viewport(
+        &self,
+        window: &Window,
+    ) -> Result<Bounds<Pixels>, BridgeAnchorUnavailable> {
         use BridgeAnchorUnavailable::{Clipped, Unpainted};
         let layout = self.last_layout.as_ref().ok_or(Unpainted)?;
         if self.masked
@@ -4097,7 +4108,25 @@ impl<M: InputModeKind> InputBaseState<M> {
         {
             return Err(Unpainted);
         }
-        let clip = layout.anchor_clip.ok_or(Clipped)?;
+        layout.anchor_clip.ok_or(Clipped)
+    }
+
+    /// Watches the next prepaint for a deferred surface using the last painted anchor.
+    /// None means the editor has not prepainted. A changed layout requires a fresh anchor.
+    pub fn bridge_watch_anchor_prepaint(&mut self) -> Rc<Cell<Option<bool>>> {
+        let check = Rc::new(Cell::new(None));
+        self.anchor_prepaint = Rc::downgrade(&check);
+        check
+    }
+
+    /// The source anchor and its visible editor viewport from the same paint.
+    pub fn bridge_anchor_geometry(
+        &self,
+        range: &Range<usize>,
+        window: &Window,
+    ) -> Result<(Bounds<Pixels>, Bounds<Pixels>), BridgeAnchorUnavailable> {
+        use BridgeAnchorUnavailable::Clipped;
+        let clip = self.bridge_anchor_viewport(window)?;
         let bounds = self.range_to_bounds(range).ok_or(Clipped)?;
         (bounds.left() >= clip.left()
             && bounds.left() < clip.right()
@@ -4105,7 +4134,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             && bounds.top() >= clip.top()
             && bounds.bottom() <= clip.bottom()
             && bounds.size.height > px(0.0))
-        .then_some(bounds)
+        .then_some((bounds, clip))
         .ok_or(Clipped)
     }
 
@@ -10125,6 +10154,13 @@ impl InputBaseState<crate::input::TextareaMode> {
 
 /// Methods that only a source-code editor offers.
 impl InputBaseState<crate::input::EditorMode> {
+    /// The accepted lexical layer for this exact, unmarked source revision.
+    #[doc(hidden)]
+    pub fn source_lexical_highlights(&self) -> &[super::SourceHighlightSpan] {
+        self.source_highlights()
+            .map_or(&[], SourceHighlights::lexical)
+    }
+
     /// Replace a source foreground layer after the bridge has verified the
     /// attachment and revision. The bridge refreshes the containing window.
     #[doc(hidden)]

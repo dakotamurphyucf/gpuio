@@ -6,6 +6,16 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      mode:
+        description: Run full Foundation or just the macOS popup/chart fixture
+        type: choice
+        options: [full, popup-chart]
+        default: full
+      popup_repeats:
+        description: Fresh process repetitions for the popup/chart diagnostic
+        type: choice
+        options: ['1', '2', '3', '4', '5']
+        default: '1'
       clean_build:
         description: Skip dependency caches for a clean environment
         type: boolean
@@ -19,12 +29,89 @@ defaults:
     shell: bash
 
 concurrency:
-  group: foundation-${{ github.workflow }}-${{ github.ref }}
+  group: foundation${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'popup-chart' && '-popup-chart' || '' }}-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  macos-popup-chart-diagnostic:
+    name: macOS diagnostic (popup queue and chart focus)
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'popup-chart'
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      GPUIO_JOBS: 3
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      MACOSX_DEPLOYMENT_TARGET: "14.4"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: macOS system prerequisites
+        run: |
+          for package in pkg-config gpatch; do
+            brew list "$package" >/dev/null || brew install "$package"
+          done
+          echo "$(brew --prefix gpatch)/libexec/gnubin" >> "$GITHUB_PATH"
+      - name: macOS GUI desktop space
+        run: |
+          mkdir -p .cache/ci
+          xcrun swift -module-cache-path .cache/macos-display-modules scripts/ci_macos_display.swift --apply 2>&1 | tee .cache/ci/macos-display-setup.log
+          xcrun swift -module-cache-path .cache/macos-display-modules scripts/ci_macos_display.swift --check 2>&1 | tee .cache/ci/macos-display-check.log
+      - name: Install pinned opam
+        run: python3 scripts/ci_opam.py
+      - name: Restore Foundation toolchain and Cargo sources
+        if: ${{ !inputs.clean_build }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .opam-root
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: foundation-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gpuio.opam.locked', 'third_party/sources.json', 'rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: foundation-v2-${{ runner.os }}-${{ runner.arch }}-
+      - name: Bootstrap pinned OCaml and Rust compilers
+        env:
+          GIT_CONFIG_COUNT: "2"
+          GIT_CONFIG_KEY_0: maintenance.autoDetach
+          GIT_CONFIG_VALUE_0: "false"
+          GIT_CONFIG_KEY_1: gc.autoDetach
+          GIT_CONFIG_VALUE_1: "false"
+        run: |
+          ./scripts/gpuio bootstrap --compiler-only 2>&1 | tee .cache/ci/bootstrap.log
+          rust_toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          echo "RUSTUP_TOOLCHAIN=$rust_toolchain" >> "$GITHUB_ENV"
+      - name: Build macOS popup/chart fixture
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          ocaml_version=$(opam exec --readonly --root="$PWD/.opam-root" --switch=gpuio -- ocamlopt -version)
+          echo "OCaml $ocaml_version"
+          test "$ocaml_version" = 5.3.0
+          rustc --version
+          {
+            opam exec --readonly --root="$PWD/.opam-root" --switch=gpuio -- \
+              cargo test --locked -j "$GPUIO_JOBS" -p gpuio-native --features native-tests \
+                --test native_menu_popup_queue --no-run --message-format=json-render-diagnostics \
+              > .cache/ci/popup-chart-build.jsonl
+          } 2>&1 | tee .cache/ci/popup-chart-build.log
+      - name: Run macOS popup/chart fixture
+        timeout-minutes: 9
+        env:
+          POPUP_REPEATS: ${{ inputs.popup_repeats }}
+        run: |
+          python3 scripts/run_native_test_binary.py .cache/ci/popup-chart-build.jsonl \
+            native_menu_popup_queue --repeats "$POPUP_REPEATS" 2>&1 | tee .cache/ci/macos-menu-popup-queue.log
+      - name: Preserve macOS popup/chart diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-popup-chart-diagnostic
+          include-hidden-files: true
+          path: .cache/ci
   foundation:
-    name: foundation (${{ matrix.os }})
+    # A skipped job can have a successful check conclusion. Use a distinct
+    # label even for skipped full jobs in the diagnostic dispatch.
+    name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'popup-chart' && 'Foundation matrix skipped (popup/chart diagnostic)' || format('foundation ({0})', matrix.os) }}
+    if: github.event_name != 'workflow_dispatch' || inputs.mode != 'popup-chart'
     strategy:
       fail-fast: false
       matrix:
@@ -311,6 +398,12 @@ jobs:
       - name: Independent public gallery consumer
         id: gallery-consumer
         run: python3 scripts/test_extension_consumer.py --cleanup --example gallery 2>&1 | tee .cache/ci/gallery-consumer.log
+      - name: macOS native popup queue and chart focus
+        id: popup-chart
+        if: runner.os == 'macOS' && !cancelled() && steps.native-ui-build.outcome == 'success'
+        timeout-minutes: 3
+        run: |
+          python3 -c 'import subprocess; subprocess.run(["./scripts/gpuio", "exec", "cargo", "test", "--locked", "-p", "gpuio-native", "--features", "native-tests", "--test", "native_menu_popup_queue"], check=True, timeout=90)' 2>&1 | tee .cache/ci/macos-menu-popup-queue.log
       - name: macOS Settings keyboard composition
         if: runner.os == 'macOS' && !cancelled() && steps.native-ui-build.outcome == 'success'
         timeout-minutes: 3
@@ -452,11 +545,6 @@ jobs:
         run: |
           ./scripts/gpuio build examples/menu_controller/main.exe
           python3 scripts/test_menu_multiwindow_macos.py 2>&1 | tee .cache/ci/macos-menu-multiwindow.log
-      - name: macOS native popup queued-start cancellation
-        if: runner.os == 'macOS' && !cancelled() && steps.native-ui-build.outcome == 'success'
-        timeout-minutes: 3
-        run: |
-          python3 -c 'import subprocess; subprocess.run(["./scripts/gpuio", "exec", "cargo", "test", "--locked", "-p", "gpuio-native", "--features", "native-tests", "--test", "native_menu_popup_queue"], check=True, timeout=90)' 2>&1 | tee .cache/ci/macos-menu-popup-queue.log
       - name: macOS cross-application file drop
         if: runner.os == 'macOS' && !cancelled() && steps.native-ui-build.outcome == 'success'
         timeout-minutes: 4
@@ -491,6 +579,7 @@ jobs:
           python3 scripts/test_macos_window_lifecycle.py --custom-chrome --output .cache/ci/window-custom 2>&1 | tee .cache/ci/macos-window-custom.log
       - name: Independent Signal Studio consumer
         id: signal-consumer
+        if: ${{ success() || (!cancelled() && steps.popup-chart.outcome == 'failure') }}
         run: |
           extra=()
           if [[ "$RUNNER_OS" == "macOS" ]]; then extra+=(--run); fi
@@ -562,6 +651,7 @@ jobs:
           python3 -c 'import subprocess; subprocess.run(["_build/default/examples/canvas/main.exe", "--self-test", "--large"], check=True, timeout=90)' 2>&1 | tee .cache/ci/macos-canvas-large.log
           python3 scripts/test_canvas.py 2>&1 | tee .cache/ci/macos-canvas-public-native.log
       - name: Document worker measurements
+        if: ${{ success() || (!cancelled() && steps.popup-chart.outcome == 'failure') }}
         run: ./scripts/gpuio exec cargo test --locked -p gpuio-native --lib document_jobs::tests::measurement_report -- --nocapture 2>&1 | tee .cache/ci/document-worker-measurements.log
       - name: macOS public runtime checks
         if: runner.os == 'macOS' && !cancelled() && steps.native-ui-build.outcome == 'success' && steps.extension-consumer.outcome == 'success'
@@ -1015,11 +1105,11 @@ jobs:
           path: _build/default/examples/foundation/main.exe
 
   macos-package-runtime:
-    name: macOS extracted apps (fresh runner)
+    name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'popup-chart' && 'Extracted apps skipped (popup/chart diagnostic)' || 'macOS extracted apps (fresh runner)' }}
     needs: foundation
     # Run independently of foundation's result. Missing/unverified archives
     # fail admission rather than looking like passing runtime qualification.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.mode != 'popup-chart') }}
     runs-on: macos-15
     timeout-minutes: 20
     # No dependency cache, opam bootstrap, Rust build or project installation.

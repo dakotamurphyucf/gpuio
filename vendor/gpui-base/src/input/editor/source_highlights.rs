@@ -46,6 +46,10 @@ impl SourceHighlights {
         self.lexical.is_empty() && self.semantic.is_empty()
     }
 
+    pub(super) fn lexical(&self) -> &[SourceHighlightSpan] {
+        &self.lexical
+    }
+
     pub(super) fn replace(&mut self, layer: SourceHighlightLayer, spans: Vec<SourceHighlightSpan>) {
         let slot = match layer {
             SourceHighlightLayer::Lexical => &mut self.lexical,
@@ -112,6 +116,30 @@ pub(super) fn validate(
     text: &Rope,
     spans: &[SourceHighlightSpan],
 ) -> Result<(), SourceHighlightError> {
+    validate_ranges(text.len(), |offset| is_source_boundary(text, offset), spans)
+}
+
+/// Check an incoming initial foreground before its native editor is attached.
+#[doc(hidden)]
+pub fn validate_initial_source_highlights(
+    text: &str,
+    spans: &[SourceHighlightSpan],
+) -> Result<(), SourceHighlightError> {
+    validate_ranges(
+        text.len(),
+        |offset| {
+            text.is_char_boundary(offset)
+                && (offset == 0 || text.as_bytes().get(offset - 1..offset + 1) != Some(b"\r\n"))
+        },
+        spans,
+    )
+}
+
+fn validate_ranges(
+    text_len: usize,
+    is_boundary: impl Fn(usize) -> bool,
+    spans: &[SourceHighlightSpan],
+) -> Result<(), SourceHighlightError> {
     if spans.len() > MAX_SOURCE_HIGHLIGHT_SPANS {
         return Err(SourceHighlightError::LimitExceeded);
     }
@@ -122,10 +150,10 @@ pub(super) fn validate(
         let end = span.end as usize;
         if start < previous_end
             || start >= end
-            || end > text.len()
+            || end > text_len
             || span.foreground > 0xff_ffff
-            || !is_source_boundary(text, start)
-            || !is_source_boundary(text, end)
+            || !is_boundary(start)
+            || !is_boundary(end)
         {
             return Err(SourceHighlightError::InvalidRange);
         }

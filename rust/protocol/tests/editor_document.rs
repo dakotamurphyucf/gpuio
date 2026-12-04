@@ -163,9 +163,26 @@ fn largest_document_values_allow_envelope_headroom() {
         }),
     };
     let snapshot_response = Response::Snapshot(snapshot);
-    let open = Request::Open(document.id, text.clone(), Backing::Version(backing.clone()));
+    let open = Request::Open(
+        document.id.clone(),
+        text.clone(),
+        Backing::Version(backing.clone()),
+    );
+    let seeded_open = Request::OpenWithLexical(
+        document.id,
+        text.clone(),
+        Backing::Version(backing.clone()),
+        (0..MAX_HIGHLIGHT_SPANS)
+            .map(|index| HighlightSpan {
+                start: (MAX_TEXT_BYTES - MAX_HIGHLIGHT_SPANS + index) as i64,
+                end: (MAX_TEXT_BYTES - MAX_HIGHLIGHT_SPANS + index + 1) as i64,
+                foreground: 0xff_ffff,
+            })
+            .collect(),
+    );
     let lengths = [
         bytes(&open).len(),
+        bytes(&seeded_open).len(),
         bytes(&Request::Reload(
             guard.clone(),
             ReloadPolicy::DiscardLocal,
@@ -182,7 +199,7 @@ fn largest_document_values_allow_envelope_headroom() {
         }))
         .len(),
     ];
-    assert_eq!(lengths, [262_669, 262_696, 262_755, 262_705]);
+    assert_eq!(lengths, [262_669, 324_112, 262_696, 262_755, 262_705]);
     for length in lengths {
         assert!(length >= MAX_TEXT_BYTES);
         // Allow outer opcode, correlation and batch metadata.
@@ -192,6 +209,8 @@ fn largest_document_values_allow_envelope_headroom() {
     let encoded = bytes(&message);
     assert!(encoded.len() < MAX_MESSAGE_BYTES);
     assert_eq!(decode(&encoded), Ok(message));
+    let seeded_message = Message::EditorDocument(i64::MAX, seeded_open);
+    assert_eq!(decode(&bytes(&seeded_message)), Ok(seeded_message));
     let one = Event::EditorDocumentResponse(i64::MAX, snapshot_response);
     let mut batch = vec![one.clone(), one.clone(), one.clone()];
     assert!(bytes(&batch).len() < MAX_MESSAGE_BYTES);
@@ -440,6 +459,29 @@ fn highlight_requests_are_bounded_and_validate_wire_fields() {
     let layer = encoded.len() - 2;
     encoded[layer] = 2;
     assert_eq!(decode(&encoded), Err(DecodeError::Malformed));
+}
+
+#[test]
+fn opening_with_initial_lexical_uses_the_paired_wire_shape() {
+    let open = |spans| {
+        Message::EditorDocument(
+            3,
+            Request::OpenWithLexical("doc".into(), "aλ\r\n".into(), Backing::Unbacked, spans),
+        )
+    };
+    let span = HighlightSpan {
+        start: 1,
+        end: 3,
+        foreground: 7,
+    };
+    let request = open(vec![span]);
+    let encoded = b"\x18\x03\x0d\x03doc\x05a\xce\xbb\r\n\x00\x01\x01\x03\x07";
+    assert_eq!(bytes(&request).as_slice(), encoded);
+    assert_eq!(decode(encoded), Ok(request));
+    assert_eq!(
+        decode(&bytes(&open(vec![span; MAX_HIGHLIGHT_SPANS + 1]))),
+        Err(DecodeError::LimitExceeded),
+    );
 }
 
 #[test]
@@ -699,10 +741,101 @@ fn bounded_diagnostic_batch_and_exact_detail_match_ocaml() {
 }
 
 #[test]
+fn completion_appearance_has_paired_bounded_encoding() {
+    use gpuio_protocol::{
+        ResourceId,
+        editor_assistance::Request as Assistance,
+        editor_completion::{Appearance, Candidate, DescribedCandidate, Placement},
+        v1::{ChoiceAppearance, Color, Field, Style},
+    };
+    let handle = Handle {
+        id: "doc".into(),
+        incarnation: 2,
+    };
+    let appearance = Appearance {
+        choice: ChoiceAppearance {
+            popup_width: 330.,
+            row_height: 26.,
+            max_visible_rows: 6,
+            empty_label: "None".into(),
+            ..Default::default()
+        },
+        label: "Completions".into(),
+        inset: 7.,
+        max_height: 180.,
+        heading_style: vec![],
+        detail_style: vec![],
+        heading_icon: ResourceId::from_parts(4, 7),
+    };
+    let candidate = DescribedCandidate {
+        candidate: Candidate {
+            label: "λ".into(),
+            edit: Edit {
+                start: 3,
+                end: 4,
+                replacement: "é".into(),
+            },
+            selection: EditorSelection { anchor: 5, head: 3 },
+        },
+        detail: Some("cap".into()),
+    };
+    let send = |appearance| {
+        Message::EditorDocument(
+            3,
+            Request::Assistance(
+                handle.clone(),
+                Assistance::PresentStyledCompletion(
+                    2,
+                    9,
+                    Placement::CaretOrEditorStrip,
+                    appearance,
+                    vec![candidate.clone()],
+                ),
+            ),
+        )
+    };
+    let valid = send(appearance.clone());
+    assert_eq!(bytes(&valid), b"\x18\x03\x0b\x03doc\x02\x0e\x02\x09\x01\x00\x00\x00\x00\x00\xa0t@\x00\x00\x00\x00\x00\x00:@\x06\x04None\x00\x00\x00\x0bCompletions\x00\x00\x00\x00\x00\x00\x1c@\x00\x00\x00\x00\x00\x80f@\x00\x00\x01\x04\x07\x01\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x01\x03cap");
+    assert_eq!(decode(&bytes(&valid)), Ok(valid));
+
+    for invalid in [
+        Appearance {
+            max_height: 68.,
+            ..appearance.clone()
+        },
+        Appearance {
+            label: "bad\ntitle".into(),
+            ..appearance.clone()
+        },
+        Appearance {
+            heading_style: vec![Style::Fields(vec![Field::FontSize(13.)])],
+            ..appearance.clone()
+        },
+        Appearance {
+            detail_style: vec![Style::State(1, vec![Field::FontSize(11.)])],
+            ..appearance.clone()
+        },
+        Appearance {
+            heading_style: vec![Style::Fields(vec![Field::Foreground(Color::Token(1))])],
+            ..appearance.clone()
+        },
+        Appearance {
+            detail_style: vec![Style::Fields(vec![Field::Foreground(Color::Rgba(-1))])],
+            ..appearance.clone()
+        },
+    ] {
+        assert_eq!(decode(&bytes(&send(invalid))), Err(DecodeError::Malformed));
+    }
+}
+
+#[test]
 fn bounded_completion_and_its_exact_dismissal_match_ocaml() {
     use gpuio_protocol::{
         editor_assistance::Request as Assistance,
-        editor_completion::{Candidate, MAX_CANDIDATES, MAX_LABEL_BYTES, MAX_REPLACEMENT_BYTES},
+        editor_completion::{
+            Candidate, DescribedCandidate, MAX_CANDIDATES, MAX_DETAIL_BYTES, MAX_LABEL_BYTES,
+            MAX_REPLACEMENT_BYTES,
+        },
     };
     let handle = Handle {
         id: "doc".into(),
@@ -725,6 +858,71 @@ fn bounded_completion_and_its_exact_dismissal_match_ocaml() {
         b"\x18\x03\x0b\x03doc\x02\x07\x02\x09\x01\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03"
     );
     assert_eq!(decode(&bytes(&present)), Ok(present));
+    let describe = |candidates| send(Assistance::PresentDescribedCompletion(2, 9, candidates));
+    let described = DescribedCandidate {
+        candidate: candidate.clone(),
+        detail: Some("cap".into()),
+    };
+    let mixed = describe(vec![described.clone(), candidate.clone().into()]);
+    assert_eq!(
+        bytes(&mixed),
+        b"\x18\x03\x0b\x03doc\x02\x0c\x02\x09\x02\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x01\x03cap\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x00"
+    );
+    assert_eq!(decode(&bytes(&mixed)), Ok(mixed));
+    let strip = |candidates| {
+        send(Assistance::PresentCompletionWithEditorStrip(
+            2, 9, candidates,
+        ))
+    };
+    let fallback = strip(vec![described.clone(), candidate.clone().into()]);
+    assert_eq!(
+        bytes(&fallback),
+        b"\x18\x03\x0b\x03doc\x02\x0d\x02\x09\x02\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x01\x03cap\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x00"
+    );
+    assert_eq!(decode(&bytes(&fallback)), Ok(fallback));
+    assert_eq!(decode(&bytes(&strip(vec![]))), Err(DecodeError::Malformed));
+    let mut malformed = bytes(&strip(vec![described.clone()]));
+    *malformed.last_mut().unwrap() = 0xff;
+    assert_eq!(decode(&malformed), Err(DecodeError::Malformed));
+    assert_eq!(
+        decode(&bytes(&strip(vec![described.clone(); MAX_CANDIDATES + 1]))),
+        Err(DecodeError::LimitExceeded)
+    );
+    for detail in ["", "line\nbreak", "null\0character"] {
+        let publish = describe(vec![DescribedCandidate {
+            detail: Some(detail.into()),
+            ..described.clone()
+        }]);
+        assert_eq!(decode(&bytes(&publish)), Err(DecodeError::Malformed));
+    }
+    let invalid_utf8 = bytes(&describe(vec![described.clone()]));
+    let mut invalid_utf8 = invalid_utf8;
+    *invalid_utf8.last_mut().unwrap() = 0xff;
+    assert_eq!(decode(&invalid_utf8), Err(DecodeError::Malformed));
+    let oversized_detail = describe(vec![DescribedCandidate {
+        detail: Some("x".repeat(MAX_DETAIL_BYTES + 1)),
+        ..described.clone()
+    }]);
+    assert_eq!(
+        decode(&bytes(&oversized_detail)),
+        Err(DecodeError::LimitExceeded)
+    );
+    let dense_described = DescribedCandidate {
+        candidate: Candidate {
+            edit: Edit {
+                replacement: "x".repeat(16_368),
+                ..candidate.edit.clone()
+            },
+            ..candidate.clone()
+        },
+        detail: Some("d".repeat(MAX_DETAIL_BYTES)),
+    };
+    let dense_plain = publish(vec![dense_described.candidate.clone(); 4]);
+    assert_eq!(decode(&bytes(&dense_plain)), Ok(dense_plain));
+    assert_eq!(
+        decode(&bytes(&describe(vec![dense_described; 4]))),
+        Err(DecodeError::LimitExceeded)
+    );
     let dismiss = send(Assistance::DismissCompletion(2, 9));
     assert_eq!(bytes(&dismiss), b"\x18\x03\x0b\x03doc\x02\x08\x02\x09");
     assert_eq!(decode(&bytes(&dismiss)), Ok(dismiss));
@@ -780,8 +978,10 @@ fn bounded_information_labels_indices_and_pointer_trigger_match_ocaml() {
     use gpuio_protocol::{
         editor_assistance::{Range, Request as Assistance},
         editor_information::{
-            Content, MAX_DOCUMENTATION_BYTES, MAX_HOVER_BYTES, Parameter, Signature, Signatures,
+            Content, MAX_DOCUMENTATION_BYTES, MAX_HOVER_BYTES, MAX_HOVER_SPANS,
+            MAX_STYLED_HOVER_BYTES, Parameter, Signature, Signatures,
         },
+        text_content::{Content as StyledText, Span},
     };
     let handle = Handle {
         id: "doc".into(),
@@ -802,6 +1002,51 @@ fn bounded_information_labels_indices_and_pointer_trigger_match_ocaml() {
         b"\x18\x03\x0b\x03doc\x02\x09\x02\x09\x01\x03\x04\x00\x02\xce\xbb"
     );
     assert_eq!(decode(&bytes(&hover)), Ok(hover));
+    let styled = |text: &str, spans| {
+        present(Content::StyledHover(StyledText {
+            text: text.into(),
+            spans,
+        }))
+    };
+    let color = |start_byte, end_byte| Span {
+        start_byte,
+        end_byte,
+        foreground: 0x11223344,
+    };
+    let valid_styled = styled("λ", vec![color(0, 2)]);
+    assert_eq!(
+        bytes(&valid_styled),
+        b"\x18\x03\x0b\x03doc\x02\x09\x02\x09\x01\x03\x04\x02\x02\xce\xbb\x01\x00\x02\xfd\x44\x33\x22\x11"
+    );
+    let styled_frame = bytes(&valid_styled);
+    assert_eq!(decode(&styled_frame), Ok(valid_styled));
+    let mut invalid_utf8 = styled_frame.clone();
+    let scalar = styled_frame
+        .windows("λ".len())
+        .position(|window| window == "λ".as_bytes())
+        .unwrap();
+    invalid_utf8[scalar] = 0xff;
+    assert_eq!(decode(&invalid_utf8), Err(DecodeError::Malformed));
+    for message in [
+        styled("", vec![]),
+        styled("invalid\0text", vec![]),
+        styled("λ", vec![color(1, 2)]),
+        styled("λx", vec![color(0, 3), color(2, 3)]),
+    ] {
+        assert_eq!(decode(&bytes(&message)), Err(DecodeError::Malformed));
+    }
+    let full = styled(&"h".repeat(MAX_STYLED_HOVER_BYTES), vec![]);
+    assert_eq!(decode(&bytes(&full)), Ok(full));
+    let too_many = MAX_HOVER_SPANS + 1;
+    for message in [
+        styled(&"h".repeat(MAX_STYLED_HOVER_BYTES + 1), vec![]),
+        styled(
+            &"h".repeat(too_many),
+            (0..too_many as i64).map(|i| color(i, i + 1)).collect(),
+        ),
+    ] {
+        assert_eq!(decode(&bytes(&message)), Err(DecodeError::LimitExceeded));
+    }
     let pointer = send(Assistance::TriggerAtPointer);
     assert_eq!(bytes(&pointer), b"\x18\x03\x0b\x03doc\x02\x0b");
     assert_eq!(decode(&bytes(&pointer)), Ok(pointer));

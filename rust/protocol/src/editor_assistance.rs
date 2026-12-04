@@ -52,7 +52,7 @@ pub enum Mode {
     Enabled(Option<i64>),
 }
 
-#[derive(Clone, Eq, PartialEq, BinProtWrite)]
+#[derive(Clone, PartialEq, BinProtWrite)]
 pub enum Request {
     Configure(Mode),
     Trigger,
@@ -66,6 +66,15 @@ pub enum Request {
     PresentInformation(i64, i64, Option<Range>, crate::editor_information::Content),
     DismissInformation(i64, i64),
     TriggerAtPointer,
+    PresentDescribedCompletion(i64, i64, Vec<crate::editor_completion::DescribedCandidate>),
+    PresentCompletionWithEditorStrip(i64, i64, Vec<crate::editor_completion::DescribedCandidate>),
+    PresentStyledCompletion(
+        i64,
+        i64,
+        crate::editor_completion::Placement,
+        crate::editor_completion::Appearance,
+        Vec<crate::editor_completion::DescribedCandidate>,
+    ),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, BinProtWrite)]

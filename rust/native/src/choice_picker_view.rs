@@ -942,6 +942,7 @@ impl View {
         base.child(
             deferred(super::popup::Surface {
                 geometry: None,
+                fit_within: None,
                 trigger: self.pickers[&node.id].trigger.clone(),
                 placement: Placement::default(),
                 content: popup.into_any_element(),

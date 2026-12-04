@@ -1,6 +1,7 @@
 //! Native-owned editing sessions. The retained tree stores configuration and
 //! initial text; commands are the only bridge operation that replaces live text.
 use super::SharedSession;
+use crate::editor_document_store::{compact_highlights, highlight_error};
 use crate::transport::Transport;
 use gpui::{
     App, AppContext, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
@@ -8,7 +9,7 @@ use gpui::{
 };
 use gpui_base::input::{
     BridgeSubmission, EditorState, InputBaseState, InputEvent, InputModeKind, InputState,
-    SourceHighlightError, SourceHighlightLayer, SourceHighlightSpan, TextareaState,
+    SourceHighlightLayer, TextareaState,
 };
 use gpuio_protocol::{
     NodeId, WindowId, editor_assistance as assistance, editor_document as document, v1::*,
@@ -53,8 +54,9 @@ mod diagnostics;
 mod anchor;
 #[path = "editor_completion_editor.rs"]
 mod completion;
+pub(super) use completion::{CompletionAnchor, CompletionPlacement};
 #[path = "editor_information_editor.rs"]
-mod information;
+pub(super) mod information;
 
 #[cfg(all(test, feature = "native-image-tests"))]
 #[path = "editor_layout_test.rs"]
@@ -760,7 +762,7 @@ impl Instance {
             });
             (State::Input(entity), subscriptions)
         } else if node.kind == Kind::SourceEditor {
-            let seed = node.editor_document.as_ref().map(|handle| {
+            let mut seed = node.editor_document.as_ref().map(|handle| {
                 route
                     .session
                     .borrow_mut()
@@ -787,7 +789,7 @@ impl Instance {
                     )
                     .bridge_max_bytes(MAX_TEXT_BYTES)
                     .bridge_history_budget(EDITOR_HISTORY_BYTES);
-                if let Some(seed) = &seed {
+                if let Some(seed) = &mut seed {
                     state = state.bridge_report_unmark();
                     state.bridge_restore_revision(seed.revision);
                     assert!(state.bridge_select(
@@ -795,6 +797,12 @@ impl Instance {
                         seed.selection.head as usize,
                         cx
                     ));
+                    state
+                        .set_source_highlights(
+                            SourceHighlightLayer::Lexical,
+                            std::mem::take(&mut seed.lexical),
+                        )
+                        .expect("lexical ranges validated against the source draft");
                 }
                 state
             });
@@ -1062,6 +1070,9 @@ impl Instance {
                 None
             }
             Request::PresentCompletion(..)
+            | Request::PresentDescribedCompletion(..)
+            | Request::PresentCompletionWithEditorStrip(..)
+            | Request::PresentStyledCompletion(..)
             | Request::DismissCompletion(..)
             | Request::PresentInformation(..)
             | Request::DismissInformation(..) => {
@@ -1146,6 +1157,7 @@ impl Instance {
                 anchor: range.start as i64,
                 head: range.end as i64,
             }),
+            lexical: Vec::new(),
         }
     }
 
@@ -1211,34 +1223,16 @@ impl Instance {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<(), gpuio_protocol::editor_document::Error> {
-        use gpuio_protocol::editor_document::{Error, HighlightLayer, MAX_HIGHLIGHT_SPANS};
-        const _: () = assert!(MAX_HIGHLIGHT_SPANS == gpui_base::input::MAX_SOURCE_HIGHLIGHT_SPANS);
+        use gpuio_protocol::editor_document::HighlightLayer;
 
         self.update_document_at(expected, cx, |state, _| {
-            if spans.len() > MAX_HIGHLIGHT_SPANS {
-                return Err(Error::LimitExceeded);
-            }
             let layer = match layer {
                 HighlightLayer::Lexical => SourceHighlightLayer::Lexical,
                 HighlightLayer::Semantic => SourceHighlightLayer::Semantic,
             };
-            let compact = |value| u32::try_from(value).map_err(|_| Error::InvalidRange);
-            let spans = spans
-                .into_iter()
-                .map(|span| {
-                    Ok(SourceHighlightSpan {
-                        start: compact(span.start)?,
-                        end: compact(span.end)?,
-                        foreground: compact(span.foreground)?,
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
             state
-                .set_source_highlights(layer, spans)
-                .map_err(|error| match error {
-                    SourceHighlightError::InvalidRange => Error::InvalidRange,
-                    SourceHighlightError::LimitExceeded => Error::LimitExceeded,
-                })
+                .set_source_highlights(layer, compact_highlights(spans)?)
+                .map_err(highlight_error)
         })?;
         // A repaint need not notify the source or search observers.
         window.refresh();
@@ -1290,7 +1284,13 @@ impl Instance {
         let State::SourceEditor(entity) = &self.state else {
             unreachable!("a retained document requires a source editor")
         };
-        let (revision, text, (anchor, head)) = entity.read(cx).bridge_committed_draft();
+        let state = entity.read(cx);
+        let (revision, text, (anchor, head)) = state.bridge_committed_draft();
+        let lexical = if state.bridge_revision() == revision {
+            state.source_lexical_highlights().to_vec()
+        } else {
+            Vec::new()
+        };
         let committed = crate::editor_document_store::Draft {
             revision,
             text: text.into(),
@@ -1299,6 +1299,7 @@ impl Instance {
                 head: head as i64,
             },
             composition: None,
+            lexical,
         };
         let (progress, assistance) = self
             .route

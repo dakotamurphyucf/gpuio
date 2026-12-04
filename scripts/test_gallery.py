@@ -5026,6 +5026,9 @@ class GalleryMouse:
         event = self.create(None, kind, self.Point(*point), 0)
         assert event, 'Cannot create gallery mouse event'
         try:
+            # These gestures are unmodified. Quartz can inherit Control from
+            # a previous shortcut and turn a primary click into a secondary click.
+            self.mac.key_flags(event, 0)
             if kind in (1, 2, 3, 4, 25, 26):
                 # Match real native down/up click-count metadata. A generated up
                 # can otherwise carry zero, which is not a valid typed click.

@@ -6,8 +6,14 @@ type t
 
 module Error = Gpuio.Editor_document.Error
 
+(** [initial_lexical] supplies the lexical foreground for [contents] before
+    the editor's first paint. All endpoints are UTF-8 byte boundaries that
+    cannot split CRLF. Invalid spans fail the open before creating a document.
+    An unopened reload discards it. A later attachment can restore the
+    accepted lexical layer of the same committed source revision. *)
 val open_document
-  :  App.t
+  :  ?initial_lexical:Gpuio.Editor_document.Highlight.Spans.t
+  -> App.t
   -> id:Gpuio.Editor_document.Id.t
   -> contents:Gpuio.Editor_document.Contents.t
   -> backing:Gpuio.Editor_document.Backing.t
@@ -205,14 +211,73 @@ module Completion : sig
     val dismiss : t -> (unit, Error.t) Result.t Bonsai.Effect.t
   end
 
-  (** Consumes the exact request and presents an editor-owned bounded list at
-      its painted caret. Requires a focused, visible, editable source editor
-      with no marked text. An unavailable caret returns [View_hidden]. The
-      editor keeps focus. Up, Down, Return and Escape are handled only while
-      this offer is current. A context change retires it. Acceptance reapplies
-      the edit guard and validates the edit and resulting selection atomically. *)
+  module Placement : sig
+    type t =
+      | Caret
+      | Caret_or_editor_strip
+  end
+
+  module Appearance : sig
+    type t
+
+    (** Styled editor menu appearance. The heading names the accessible list.
+        A decorative SVG occupies a 14 logical pixel slot while available in
+        this app; a released or foreign registration leaves the title readable.
+        [inset] is in 0..24 logical pixels. [max_height] includes the inset,
+        border, heading and at least one row, up to 1024 logical pixels. The
+        supplied choice row height is in 16..128 logical pixels. The popup
+        uses the choice's decoration properties. Options can also style their
+        single-line text, with no line height or placement overrides. Heading
+        and detail styles accept base foreground and font properties. Font
+        size is 8..12 for the heading and 8..min(18, row height - 4) for
+        option and detail text. *)
+    val create
+      :  choice:Gpuio.Choice.Appearance.t
+      -> label:string
+      -> inset:float
+      -> max_height:float
+      -> ?heading_style:Gpuio.Style.t
+      -> ?detail_style:Gpuio.Style.t
+      -> ?heading_icon:Gpuio.Asset.Handle.t
+      -> theme:Gpuio.Theme.t
+      -> unit
+      -> t Or_error.t
+  end
+
+  (** Consumes the exact request and presents a bounded list at the painted
+      caret inside the editor's visible text viewport. Requires a focused,
+      visible, editable source editor with no marked text. An unavailable caret
+      or insufficient room for a full, usable candidate row returns
+      [View_hidden]. The editor keeps focus. Up, Down, plain Tab, Return and
+      Escape are handled only while the offer is current. A context change or
+      loss of room for a full row after resize or scrolling retires the offer and
+      restores normal key handling. Acceptance reapplies the edit guard and
+      validates the edit and resulting selection atomically. *)
   val present
     :  document
+    -> if_current:Assistance.Request.t
+    -> Value.Batch.t
+    -> (Offer.t, Error.t) Result.t Bonsai.Effect.t
+
+  (** Like [present], with an explicit placement. [Caret_or_editor_strip]
+      can use the visible viewport's top edge when the caret is clipped in an
+      otherwise eligible, painted editor. Both anchors require room for a
+      full usable row, and the same guarded edit is used on acceptance.
+      Compiled OCaml and native runtimes must come from the same checkout. *)
+  val present_with_placement
+    :  document
+    -> placement:Placement.t
+    -> if_current:Assistance.Request.t
+    -> Value.Batch.t
+    -> (Offer.t, Error.t) Result.t Bonsai.Effect.t
+
+  (** Like [present_with_placement], using the supplied visual treatment.
+      The editor retains focus and the active option's full detail is exposed
+      to accessibility clients even when visually shortened. *)
+  val present_with_appearance
+    :  document
+    -> placement:Placement.t
+    -> appearance:Appearance.t
     -> if_current:Assistance.Request.t
     -> Value.Batch.t
     -> (Offer.t, Error.t) Result.t Bonsai.Effect.t
@@ -326,7 +391,8 @@ end
 
     A successful command schedules painting and leaves source, selection, undo
     and revision intact. The last accepted command for a layer at the same
-    revision wins. A change of revision or attachment discards both layers.
+    revision wins. A change of revision discards both layers. A change of
+    attachment keeps only lexical spans for the same committed revision.
     Composing editors reject updates. Hidden retained, read-only and disabled
     editors can accept them. Failed updates leave both layers intact. *)
 val set_highlights

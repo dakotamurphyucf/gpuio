@@ -3,7 +3,7 @@
  (public_name gpuio.native)
  (modes native)
  (no_dynlink)
- (libraries core gpuio.protocol unix)
+ (libraries core gpuio.protocol threads unix)
  (virtual_modules backend)
  (default_implementation gpuio.native.default)
  (preprocess

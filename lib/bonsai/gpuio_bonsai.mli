@@ -14,11 +14,20 @@ module Settings = Settings_panel
 module View : sig
   type t = unit Bonsai.Effect.t Gpuio.View.t
   type toast = unit Bonsai.Effect.t Gpuio.View.toast
+  type palette_query_chrome = unit Bonsai.Effect.t Gpuio.View.palette_query_chrome
 
   val with_hover : t -> on_change:(bool -> unit Bonsai.Effect.t) -> t Or_error.t
   val with_key : t -> Gpuio.Key.t -> t
   val with_scrollbar : t -> Gpuio.Scrollbar.t option -> t Or_error.t
   val with_window_region : t -> Gpuio.Window_region.t option -> t Or_error.t
+
+  val row_action_strip
+    :  ?key:Gpuio.Key.t
+    -> ?style:Gpuio.Style.t
+    -> t list
+    -> t Or_error.t
+
+  val with_row_actions : t -> reveal:Gpuio.Row_actions.Reveal.t -> t Or_error.t
   val with_accessibility : t -> Gpuio.Accessibility.t -> t Or_error.t
 
   val with_menu_item_content
@@ -333,11 +342,20 @@ module View : sig
     -> unit
     -> t
 
+  val palette_query_chrome
+    :  ?leading:t
+    -> ?trailing:t
+    -> ?row_style:Gpuio.Style.t
+    -> ?field_style:Gpuio.Style.t
+    -> unit
+    -> palette_query_chrome Or_error.t
+
   val with_palette_content
     :  t
     -> ?header:t
     -> ?footer:t
     -> ?empty:t
+    -> ?query_chrome:palette_query_chrome
     -> items:(Gpuio.Command.Id.t * t) list
     -> unit
     -> t Or_error.t

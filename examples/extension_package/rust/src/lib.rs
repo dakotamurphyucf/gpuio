@@ -6,6 +6,7 @@ use gpuio_extension_sdk::{
 use sdk::Factory as _;
 use std::{
     cell::Cell,
+    io::{self, Write},
     rc::Rc,
     sync::{
         Arc,
@@ -22,6 +23,12 @@ pub fn factory() -> Arc<dyn sdk::Factory> {
 struct Factory;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 
+fn trace_line(line: String) {
+    // The OCaml application also writes to the merged capture. Send the complete,
+    // bounded record (including its newline) in one write to the blocking pipe.
+    let _ = io::stderr().write_all(line.as_bytes());
+}
+
 // Opt-in acceptance diagnostics belong to this example package, not the SDK or
 // its wire schema. The Rc payload outlives Counter if a native callback retains it.
 struct CounterValue {
@@ -31,7 +38,7 @@ struct CounterValue {
 impl CounterValue {
     fn trace(&self, phase: &str) {
         if let Some(id) = self.trace_id {
-            eprintln!("COUNTER_LIFETIME id={id} phase={phase}");
+            trace_line(format!("COUNTER_LIFETIME id={id} phase={phase}\n"));
         }
     }
 }
@@ -104,7 +111,7 @@ impl sdk::Component for Counter {
         Factory.validate_command(bytes)?;
         self.value.value.set(bytes[0]);
         if let Some(id) = self.value.trace_id {
-            eprintln!("COUNTER_COMMAND id={id} value={}", bytes[0]);
+            trace_line(format!("COUNTER_COMMAND id={id} value={}\n", bytes[0]));
         }
         Ok(())
     }

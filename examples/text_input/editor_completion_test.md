@@ -15,6 +15,12 @@ the results arrive. Escape dismisses a currently displayed list. The sample is
 interactive and supplies both candidates from memory. It needs no language
 server, network, credentials or data files.
 
+For the opt-in placement, pass `--retained-completion-strip`. Set the same caret,
+then scroll its line offscreen without clicking another control. Request
+completion again. The list opens at the upper trailing edge of the editor if
+the visible viewport can fit a full row. The source stays scrolled while the
+offer is open. Accept a suggestion and undo to restore the prior text and caret.
+
 ## Document and graph ownership
 
 [The example's `run`](editor_completion_test.ml) opens one application window
@@ -37,16 +43,18 @@ as the exact request, revision, caret and whether input is marked.
 The scoped keyboard command calls `Document.Assistance.trigger`. The producer
 observes that explicit trigger, pauses on the application's monotonic clock
 to model a delayed language reply, and returns `batch` through
-`Document.Completion.present`. The fixture constructs each member with
+`Document.Completion.present`. The opt-in mode uses
+`Document.Completion.present_with_placement` with `Caret_or_editor_strip`.
+The fixture constructs each member with
 `Editor_document.Edit.create` and `Editor_completion.Candidate.create`. The edit
 range is in original UTF-8 bytes. The selection is measured in the resulting
 bytes. Both the prefix and one candidate include multibyte characters, so OCaml
 byte lengths are used rather than displayed character counts.
 
-GPUIO consumes only the exact current request for a focused, editable view with
-a painted caret. If that context changed during the delay, the sample logs the
-refusal. Native owns the popup and its keyboard/accessible selection. Return
-uses the same guarded atomic edit as an explicit editor command. Neither
+GPUIO consumes only the exact current request for an eligible, painted editor.
+Ordinary placement requires a painted caret. If the context changed during the delay, the sample logs the
+refusal. Native owns the popup and its keyboard/accessible selection. Plain Tab
+and Return apply the current eligible row through the retained atomic edit path. Neither
 showing nor dismissing results changes the source, selection or undo history.
 
 A real provider can replace the fixed `batch` with a bounded result derived

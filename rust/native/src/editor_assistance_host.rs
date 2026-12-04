@@ -1,5 +1,5 @@
 //! Route exact editor assistance to its retained instance and window surface.
-use super::View;
+use super::{View, editor::CompletionPlacement};
 use gpui::{Context, Pixels, Point, Window};
 use gpuio_protocol::{
     NodeId,
@@ -38,10 +38,59 @@ impl View {
         };
         match message {
             Request::PresentCompletion(generation, request, candidates) => {
-                self.set_completion(ticket(generation, request), Some(candidates), window, cx)?;
+                let candidates = candidates.into_iter().map(Into::into).collect();
+                self.present_completion(
+                    ticket(generation, request),
+                    candidates,
+                    CompletionPlacement::Caret,
+                    None,
+                    window,
+                    cx,
+                )?;
+            }
+            Request::PresentDescribedCompletion(generation, request, candidates) => {
+                self.present_completion(
+                    ticket(generation, request),
+                    candidates,
+                    CompletionPlacement::Caret,
+                    None,
+                    window,
+                    cx,
+                )?;
+            }
+            Request::PresentCompletionWithEditorStrip(generation, request, candidates) => {
+                self.present_completion(
+                    ticket(generation, request),
+                    candidates,
+                    CompletionPlacement::CaretOrEditorStrip,
+                    None,
+                    window,
+                    cx,
+                )?;
+            }
+            Request::PresentStyledCompletion(
+                generation,
+                request,
+                placement,
+                appearance,
+                candidates,
+            ) => {
+                use gpuio_protocol::editor_completion::Placement;
+                let placement = match placement {
+                    Placement::Caret => CompletionPlacement::Caret,
+                    Placement::CaretOrEditorStrip => CompletionPlacement::CaretOrEditorStrip,
+                };
+                self.present_completion(
+                    ticket(generation, request),
+                    candidates,
+                    placement,
+                    Some(appearance),
+                    window,
+                    cx,
+                )?;
             }
             Request::DismissCompletion(generation, request) => {
-                self.set_completion(ticket(generation, request), None, window, cx)?;
+                self.dismiss_completion(&ticket(generation, request), cx)?;
             }
             Request::PresentInformation(generation, request, range, content) => {
                 self.present_information(ticket(generation, request), range, content, window, cx)?;
@@ -74,6 +123,11 @@ impl View {
         let Some(pointer) = self.assistance_pointer.as_ref() else {
             return;
         };
+        if position.is_some_and(|point| {
+            self.information_keeps_pointer(&pointer.document, pointer.node, point, window, cx)
+        }) {
+            return;
+        }
         if !self.editors.get(&pointer.node).is_some_and(|editor| {
             editor.move_assistance_pointer(&pointer.document, position, window, cx)
         }) {
