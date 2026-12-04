@@ -5,6 +5,7 @@ the process. Their categories are OS accounting, not a complete Metal census.
 """
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -66,11 +67,19 @@ def require_released_surfaces(samples):
             raise ValueError(f'Empty IOSurface mappings grew after closing cycle {sample["cycle"]}')
 
 
-def sample(pid, directory):
+def command_timeout(limit, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError('Lifecycle deadline expired while sampling a closed checkpoint')
+    return min(limit, remaining)
+
+
+def sample(pid, directory, *, deadline=math.inf):
     """Caller owns pid and holds the lifecycle checkpoint until this returns.
 
-    Both tools have six-second timeouts: no next window is admitted while the
-    tools run, and their combined timeout fits the child's 20-second handshake.
+    The serial commands use at most six seconds for footprint and twelve for
+    vmmap, each capped by the remaining lifecycle time. No next window is
+    admitted while either tool runs.
     Raw stdout/stderr and footprint JSON survive failure as well as success.
     """
     directory = Path(directory)
@@ -78,14 +87,19 @@ def sample(pid, directory):
     started = time.monotonic()
     results = []
     try:
-        for name, args in (
-            ('footprint', ['/usr/bin/footprint', '-p', str(pid), '-j', str(directory / 'footprint.json')]),
-            ('vmmap', ['/usr/bin/vmmap', '-summary', str(pid)]),
+        for name, limit, args in (
+            ('footprint', 6, ['/usr/bin/footprint', '-p', str(pid), '-j', str(directory / 'footprint.json')]),
+            ('vmmap', 12, ['/usr/bin/vmmap', '-summary', str(pid)]),
         ):
-            result = dict(tool=name, command=args, returncode=None)
+            timeout = command_timeout(limit, deadline)
+            result = dict(tool=name, command=args, timeout_seconds=timeout, returncode=None)
             results.append(result)
+            tool_started = time.monotonic()
             with (directory / f'{name}.stdout').open('wb') as stdout, (directory / f'{name}.stderr').open('wb') as stderr:
-                completed = subprocess.run(args, stdout=stdout, stderr=stderr, timeout=6)
+                try:
+                    completed = subprocess.run(args, stdout=stdout, stderr=stderr, timeout=timeout)
+                finally:
+                    result['elapsed_seconds'] = time.monotonic() - tool_started
             result['returncode'] = completed.returncode
             if completed.returncode != 0:
                 raise RuntimeError(f'{name} failed with status {completed.returncode}')

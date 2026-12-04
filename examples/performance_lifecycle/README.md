@@ -58,8 +58,11 @@ Add `--physical-memory` to collect `/usr/bin/footprint` JSON and raw
 `/usr/bin/vmmap -summary` output at every closed-window checkpoint. The collector
 checks the exact owned PID, byte units, all category fields and tool diagnostics
 before acknowledging the next cycle. Errors, warnings, timeouts and partial
-output are retained; incomplete observations cannot pass. The two tools each
-have a six-second timeout within the application's 20-second checkpoint wait.
+output are retained; incomplete observations cannot pass. The collector allows
+up to two seconds for RSS, six for footprint and twelve for vmmap, with one
+attempt per command and each bounded by the remaining workload time. The
+application waits up to 30 seconds for the numbered checkpoint acknowledgement,
+leaving time to observe the checkpoint and validate the results.
 No privilege escalation or machine-wide setting changes are performed.
 
 This audit intentionally runs separately from responsiveness measurements: OS
