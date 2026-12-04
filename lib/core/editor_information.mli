@@ -4,7 +4,13 @@ module Hover : sig
   type t
 
   val max_text_bytes : int
+  val max_spans : int
   val create : text:string -> t Core.Or_error.t
+
+  (** The same plain text is used for layout and accessibility. Foreground
+      spans resolve against [theme] and the text wraps in the native monospace
+      face within the visible editor. The existing hover byte limit applies. *)
+  val create_styled : Text_content.t -> theme:Theme.t -> t Core.Or_error.t
 end
 
 module Parameter : sig

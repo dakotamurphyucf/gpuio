@@ -468,6 +468,28 @@ let%expect_test
     String.equal
       (send (Present_information (2L, 9L, Some range, Info.Expert.to_wire (Hover info))))
       "\x18\x03\x0b\x03doc\x02\x09\x02\x09\x01\x03\x04\x00\x02\xce\xbb");
+  let module Text = Gpuio.Text_content in
+  let span ~start_byte ~end_byte =
+    let foreground =
+      Gpuio.Color.rgba ~red:0x11 ~green:0x22 ~blue:0x33 ~alpha:0x44 |> ok
+    in
+    Text.Span.create ~start_byte ~end_byte ~foreground |> ok
+  in
+  let styled content = Info.Hover.create_styled content ~theme:Gpuio.Theme.default in
+  let hover =
+    Text.create "λ" ~spans:[ span ~start_byte:0 ~end_byte:2 ] |> ok |> styled |> ok
+  in
+  assert (
+    String.equal
+      (send (Present_information (2L, 9L, Some range, Info.Expert.to_wire (Hover hover))))
+      "\x18\x03\x0b\x03doc\x02\x09\x02\x09\x01\x03\x04\x02\x02\xce\xbb\x01\x00\x02\xfd\x44\x33\x22\x11");
+  assert (Result.is_error (Text.create "λ" ~spans:[ span ~start_byte:1 ~end_byte:2 ]));
+  List.iter
+    [ ""; "in\000valid"; String.make (Info.Hover.max_text_bytes + 1) 'h' ]
+    ~f:(fun text -> assert (Result.is_error (Text.create text |> ok |> styled)));
+  let too_many = Info.Hover.max_spans + 1 in
+  let spans = List.init too_many ~f:(fun i -> span ~start_byte:i ~end_byte:(i + 1)) in
+  assert (Result.is_error (Text.create (String.make too_many 'h') ~spans |> ok |> styled));
   assert (String.equal (send Trigger_at_pointer) "\x18\x03\x0b\x03doc\x02\x0b");
   [%expect {| |}]
 ;;

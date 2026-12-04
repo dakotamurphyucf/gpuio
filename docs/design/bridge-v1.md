@@ -15,7 +15,11 @@ Epoch 10 appends Op130, `Set_row_actions (NodeId, Role option)`. A row
 declares `Always` or `Hover_or_focus` and owns exactly one strip of ordinary
 buttons. The native window retains the strip's size, focus order and semantic
 actions when pointer hit testing and paint are suppressed. `None` removes the
-role from a retained node. This operation requires paired epoch 10 runtimes.
+role from a retained node. Epoch 10 also appends tag 2, `Styled_hover`, to
+Assistance `Present_information` content. The new tag carries bounded ordinary text
+and foreground runs using the text-content encoding. The plain hover and
+signature help tags and their encodings are unchanged. Both operations require
+paired epoch 10 runtimes.
 
 Epoch 9 appends Assistance operation 12, `Present_described_completion`.
 It carries the existing completion candidate and an optional trailing detail

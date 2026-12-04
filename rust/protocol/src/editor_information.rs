@@ -1,7 +1,8 @@
-//! Bounded, plain-text content for read-only retained editor assistance.
+//! Bounded text and foreground runs for read-only retained editor assistance.
 use binprot::macros::BinProtWrite;
 
 pub const MAX_HOVER_BYTES: usize = 4_096;
+pub const MAX_HOVER_SPANS: usize = 256;
 pub const MAX_LABEL_BYTES: usize = 1_024;
 pub const MAX_DOCUMENTATION_BYTES: usize = 4_096;
 pub const MAX_PARAMETERS: usize = 16;
@@ -32,4 +33,5 @@ pub struct Signatures {
 pub enum Content {
     Hover(String),
     SignatureHelp(Signatures),
+    StyledHover(crate::text_content::Content),
 }

@@ -2,14 +2,27 @@ open Core
 module Wire = Gpuio_protocol.Editor_document_wire.Assistance.Information
 
 module Hover = struct
-  type t = string
+  type t =
+    | Plain of string
+    | Styled of Gpuio_protocol.Text_content_wire.t
 
   let max_text_bytes = Wire.max_hover_bytes
+  let max_spans = Wire.max_hover_spans
 
   let create ~text =
     if Wire.valid_hover text
-    then Ok text
+    then Ok (Plain text)
     else Or_error.error_string "invalid editor hover text"
+  ;;
+
+  let create_styled content ~theme =
+    if
+      (not (Wire.valid_hover (Text_content.text content)))
+      || List.length (Text_content.spans content) > max_spans
+    then Or_error.error_string "invalid editor hover text or foreground span count"
+    else
+      Text_content.Expert.to_wire content ~theme
+      |> Result.map ~f:(fun content -> Styled content)
   ;;
 end
 
@@ -62,7 +75,8 @@ module Expert = struct
   module Wire = Wire
 
   let to_wire = function
-    | Hover text -> Wire.Hover text
+    | Hover (Plain text) -> Wire.Hover text
+    | Hover (Styled content) -> Wire.Styled_hover content
     | Signature_help signatures -> Wire.Signature_help signatures
   ;;
 end

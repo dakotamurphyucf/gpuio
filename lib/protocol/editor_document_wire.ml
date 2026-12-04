@@ -438,6 +438,7 @@ module Assistance = struct
 
   module Information = struct
     let max_hover_bytes = 4_096
+    let max_hover_spans = 256
     let max_label_bytes = 1_024
     let max_documentation_bytes = 4_096
     let max_parameters = 16
@@ -453,6 +454,12 @@ module Assistance = struct
     ;;
 
     let valid_hover = valid_text ~max_bytes:max_hover_bytes
+
+    let valid_styled_hover (content : Text_content_wire.t) =
+      valid_hover content.text
+      && List.length content.spans <= max_hover_spans
+      && Text_content_wire.valid content
+    ;;
 
     module Parameter = struct
       type t =
@@ -534,11 +541,13 @@ module Assistance = struct
     type t =
       | Hover of string
       | Signature_help of Signatures.t
+      | Styled_hover of Text_content_wire.t
     [@@deriving bin_io, equal]
 
     let valid = function
       | Hover text -> valid_hover text
       | Signature_help values -> Signatures.valid values
+      | Styled_hover content -> valid_styled_hover content
     ;;
   end
 

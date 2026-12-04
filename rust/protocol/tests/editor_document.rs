@@ -829,8 +829,10 @@ fn bounded_information_labels_indices_and_pointer_trigger_match_ocaml() {
     use gpuio_protocol::{
         editor_assistance::{Range, Request as Assistance},
         editor_information::{
-            Content, MAX_DOCUMENTATION_BYTES, MAX_HOVER_BYTES, Parameter, Signature, Signatures,
+            Content, MAX_DOCUMENTATION_BYTES, MAX_HOVER_BYTES, MAX_HOVER_SPANS, Parameter,
+            Signature, Signatures,
         },
+        text_content::{Content as StyledText, Span},
     };
     let handle = Handle {
         id: "doc".into(),
@@ -851,6 +853,40 @@ fn bounded_information_labels_indices_and_pointer_trigger_match_ocaml() {
         b"\x18\x03\x0b\x03doc\x02\x09\x02\x09\x01\x03\x04\x00\x02\xce\xbb"
     );
     assert_eq!(decode(&bytes(&hover)), Ok(hover));
+    let styled = |text: &str, spans| {
+        present(Content::StyledHover(StyledText {
+            text: text.into(),
+            spans,
+        }))
+    };
+    let color = |start_byte, end_byte| Span {
+        start_byte,
+        end_byte,
+        foreground: 0x11223344,
+    };
+    let valid_styled = styled("λ", vec![color(0, 2)]);
+    assert_eq!(
+        bytes(&valid_styled),
+        b"\x18\x03\x0b\x03doc\x02\x09\x02\x09\x01\x03\x04\x02\x02\xce\xbb\x01\x00\x02\xfd\x44\x33\x22\x11"
+    );
+    assert_eq!(decode(&bytes(&valid_styled)), Ok(valid_styled));
+    for message in [
+        styled("", vec![]),
+        styled("invalid\0text", vec![]),
+        styled("λ", vec![color(1, 2)]),
+    ] {
+        assert_eq!(decode(&bytes(&message)), Err(DecodeError::Malformed));
+    }
+    let too_many = MAX_HOVER_SPANS + 1;
+    for message in [
+        styled(&"h".repeat(MAX_HOVER_BYTES + 1), vec![]),
+        styled(
+            &"h".repeat(too_many),
+            (0..too_many as i64).map(|i| color(i, i + 1)).collect(),
+        ),
+    ] {
+        assert_eq!(decode(&bytes(&message)), Err(DecodeError::LimitExceeded));
+    }
     let pointer = send(Assistance::TriggerAtPointer);
     assert_eq!(bytes(&pointer), b"\x18\x03\x0b\x03doc\x02\x0b");
     assert_eq!(decode(&bytes(&pointer)), Ok(pointer));

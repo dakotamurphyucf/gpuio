@@ -67,18 +67,38 @@ struct Hover {
     panel: Rc<Cell<Option<PaintedPanel>>>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Layout {
+    anchor: Bounds<Pixels>,
+    viewport: Option<Bounds<Pixels>>,
+}
+
 pub(super) struct Active {
     ticket: Ticket,
     range: Option<Range>,
     content: Content,
-    painted: Option<Bounds<Pixels>>,
+    painted: Option<Layout>,
     hover: Option<Hover>,
+}
+
+impl Active {
+    fn layout(&self, position: &Position, window: &Window) -> Layout {
+        let viewport = matches!(self.content, Content::StyledHover(_)).then(|| {
+            position
+                .viewport
+                .intersect(&crate::window_frame::content_bounds(window))
+        });
+        Layout {
+            anchor: position.bounds,
+            viewport,
+        }
+    }
 }
 
 #[cfg(all(test, feature = "native-image-tests"))]
 impl Active {
     pub(in crate::host) fn painted_anchor(&self) -> Option<Bounds<Pixels>> {
-        self.painted
+        self.painted.map(|layout| layout.anchor)
     }
 
     pub(in crate::host) fn painted_panel(&self) -> Option<Bounds<Pixels>> {
@@ -100,7 +120,7 @@ impl View {
             .information_position(&ticket, range, Check::Admit, window, cx)?
             .ok_or(Error::ViewHidden)?;
         let hover = match (&content, range, position.original_pointer_byte) {
-            (Content::Hover(_), Some(range), Some(original_byte))
+            (Content::Hover(_) | Content::StyledHover(_), Some(range), Some(original_byte))
                 if (range.start..range.end).contains(&original_byte) =>
             {
                 Some(Hover {
@@ -180,7 +200,10 @@ impl View {
             return false;
         };
         let anchor = position.bounds;
-        let viewport = crate::window_frame::content_bounds(window);
+        let viewport = active
+            .layout(&position, window)
+            .viewport
+            .unwrap_or_else(|| crate::window_frame::content_bounds(window));
         if hover
             .panel
             .get()
@@ -206,7 +229,7 @@ impl View {
             return false;
         };
         match self.information_position(active, window, cx) {
-            Ok(Some(position)) if active.painted != Some(position.bounds) => {
+            Ok(Some(position)) if active.painted != Some(active.layout(&position, window)) => {
                 cx.notify();
                 true
             }
@@ -238,14 +261,16 @@ impl View {
             hover.panel.set(None);
             hover.panel.clone()
         });
-        active.painted = position.as_ref().map(|position| position.bounds);
-        let bounds = position?.bounds;
-        let content = panel(&active.content, window, painted_panel, bounds);
+        active.painted = position
+            .as_ref()
+            .map(|position| active.layout(position, window));
+        let layout = active.painted?;
+        let content = panel(&active.content, window, cx, painted_panel, layout);
         Some(
             deferred(popup::Surface {
-                trigger: Rc::new(Cell::new(bounds)),
+                trigger: Rc::new(Cell::new(layout.anchor)),
                 geometry: None,
-                fit_within: None,
+                fit_within: layout.viewport,
                 placement: Placement {
                     side: Side::Top,
                     align: Align::Start,
@@ -284,10 +309,16 @@ impl View {
 fn panel(
     content: &Content,
     window: &Window,
+    cx: &App,
     painted_panel: Option<Rc<Cell<Option<PaintedPanel>>>>,
-    anchor: Bounds<Pixels>,
+    layout: Layout,
 ) -> AnyElement {
-    let base = tooltip::panel(window, 360.)
+    let width = layout.viewport.map_or(360., |viewport| {
+        f64::from(f32::from(
+            (viewport.size.width - px(24.)).clamp(px(1.), px(330.)),
+        ))
+    });
+    let base = tooltip::panel(window, width)
         .id("gpuio-editor-information")
         .role(Role::Tooltip)
         .overflow_hidden()
@@ -301,6 +332,31 @@ fn panel(
                 .aria_label(text.clone())
                 .child(text.clone()),
         ),
+        Content::StyledHover(content) => {
+            let height = layout.viewport.map_or(px(180.), |viewport| {
+                (viewport.size.height - px(16.)).clamp(px(1.), px(180.))
+            });
+            base.aria_label("Hover information")
+                .w(gpui::Length::Auto)
+                .max_w(px(width as f32))
+                .max_h(height)
+                .child(
+                    div()
+                        .id("hover-text")
+                        .role(Role::Label)
+                        .aria_label(content.text.clone())
+                        .font_family(crate::font_defaults::monospace(cx))
+                        .text_size(px(11.))
+                        .whitespace_normal()
+                        .min_w(px(0.))
+                        .min_h(px(0.))
+                        .overflow_y_scroll()
+                        .child(crate::styled_text::element(
+                            content.text.clone().into(),
+                            &content.spans,
+                        )),
+                )
+        }
         Content::SignatureHelp(values) => {
             let signature = &values.signatures[values.active_signature as usize];
             let highlights = values.active_parameter.map(|index| {
@@ -361,7 +417,9 @@ fn panel(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
-                    let viewport = crate::window_frame::content_bounds(window);
+                    let viewport = layout
+                        .viewport
+                        .unwrap_or_else(|| crate::window_frame::content_bounds(window));
                     let visible = bounds
                         .intersect(&viewport)
                         .intersect(&window.content_mask().bounds)
@@ -370,7 +428,7 @@ fn panel(
                         (visible.size.width > px(0.) && visible.size.height > px(0.)).then_some(
                             PaintedPanel {
                                 bounds: visible,
-                                anchor,
+                                anchor: layout.anchor,
                                 viewport,
                             },
                         ),

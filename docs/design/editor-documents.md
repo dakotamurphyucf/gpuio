@@ -347,7 +347,11 @@ the delayed candidates.
 ## Passive hover and signature help
 
 `Gpuio.Editor_information.Hover.create` accepts up to 4,096 bytes of plain
-UTF-8 text. A signature has a single-line label of up to 1,024 bytes, optional
+UTF-8 text. `Hover.create_styled` accepts the same text limit with up to 256
+ordered UTF-8 foreground runs from `Gpuio.Text_content` resolved against the
+supplied theme. Its passive card wraps within the visible editor viewport and
+can scroll long content. Accessibility exposes the exact underlying text.
+A signature has a single-line label of up to 1,024 bytes, optional
 plain documentation of up to 4,096 bytes, and at most 16 ordered nonempty
 parameter spans. Parameter endpoints are UTF-8 byte boundaries in the label.
 `Signatures.create` admits up to eight signatures with an active signature and

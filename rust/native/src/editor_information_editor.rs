@@ -17,6 +17,7 @@ pub(in crate::host) enum Check {
 
 pub(in crate::host) struct Position {
     pub bounds: Bounds<Pixels>,
+    pub viewport: Bounds<Pixels>,
     pub original_pointer_byte: Option<i64>,
 }
 
@@ -65,7 +66,9 @@ impl Instance {
             scope: Scope::Assistance(ticket.generation, context.revision),
             target: range.map_or(Target::Caret, Target::Range),
         };
-        let observation = self.route.sample_anchor(editor, query, window, cx)?;
+        let (observation, viewport) = self
+            .route
+            .sample_anchor_with_viewport(editor, query, window, cx)?;
         let geometry = match observation {
             Observation::Visible(_, geometry) => geometry,
             Observation::Unavailable(Unavailable::Unpainted) if !admit => return Ok(None),
@@ -92,6 +95,7 @@ impl Instance {
                 point(px(geometry.x as f32), px(geometry.y as f32)),
                 size(px(geometry.width as f32), px(geometry.height as f32)),
             ),
+            viewport: viewport.ok_or(Error::NativeFailure)?,
             original_pointer_byte: pointer,
         }))
     }

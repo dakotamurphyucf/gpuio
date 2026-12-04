@@ -210,6 +210,85 @@ fn editor_information_hover_survives_actual_gap_and_panel_reflow() {
 }
 
 #[test]
+fn editor_information_styled_hover_wraps_without_rewriting_the_accessible_label() {
+    use gpuio_protocol::text_content::{Content as StyledText, Span};
+
+    let source = "let café = get(x)";
+    let text = concat!(
+        "fun({request: {title: string; context: json}; mode: [`Review(string) | `Pass]})",
+        " -> [`Accepted({summary: string; evidence: json}) | `Rejected(string)]",
+        "\nChecked · default"
+    );
+    let mut sizes = Vec::new();
+    for (width, height, editor_width) in [(1280., 800., 548.), (390., 760., 232.)] {
+        let mut f = Fixture::new(source);
+        f.cx.simulate_resize(size(px(width), px(height)));
+        f.cx.simulate_a11y_active(true);
+        f.apply(vec![Op::SetStyle(
+            f.node,
+            vec![
+                Style::Width(Length::Px(editor_width)),
+                Style::Height(Length::Px(240.)),
+            ],
+        )]);
+        f.activate();
+        assert_eq!(
+            f.assistance(wire::Request::Configure(wire::Mode::Enabled(None))),
+            Ok(ACK)
+        );
+        let content = |text: &str| {
+            Content::StyledHover(StyledText {
+                text: text.into(),
+                spans: vec![Span {
+                    start_byte: 0,
+                    end_byte: 3,
+                    foreground: 0xcbb5faff,
+                }],
+            })
+        };
+        f.move_pointer(4, 5);
+        let at = f.ask_information(wire::Request::TriggerAtPointer);
+        let range = Some(Range { start: 4, end: 9 });
+        assert_eq!(f.information(&at, range, content(text)), Ok(ACK));
+        f.paint();
+        let panel = f.information_panel().expect("painted attributed hover");
+        assert!(panel.size.width <= px(editor_width));
+        assert!(panel.size.height <= px(180.));
+        let tree = f.cx.a11y_tree().expect("laid out hover accessibility");
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .filter(|(_, node)| node.label() == Some(text))
+                .count(),
+            1
+        );
+        sizes.push(panel.size);
+
+        f.cx.simulate_keystrokes("escape");
+        f.paint();
+        assert!(f.information_panel().is_none());
+        let short = "fun(json) -> string\nChecked · default";
+        let at = f.ask_information(wire::Request::TriggerAtPointer);
+        assert_eq!(f.information(&at, range, content(short)), Ok(ACK));
+        f.paint();
+        let compact_card = f.information_panel().expect("painted short hover");
+        assert!(compact_card.size.height < panel.size.height);
+        assert!(compact_card.size.width < panel.size.width);
+        assert_eq!(
+            f.edit(|state, window, cx| (
+                state.value().to_string(),
+                state.bridge_selection(),
+                state.bridge_history_bytes(),
+                state.focus_handle(cx).is_focused(window)
+            )),
+            (source.into(), (0, 0), 0, true)
+        );
+    }
+    assert!(sizes[1].width < sizes[0].width);
+    assert!(sizes[1].height > sizes[0].height);
+}
+
+#[test]
 fn editor_information_signature_retains_visible_anchor_and_never_edits() {
     let text = format!("first\nsecond\nthird\n{}", "source line\n".repeat(40));
     let mut f = Fixture::new(&text);
