@@ -238,7 +238,7 @@ fn editor_information_styled_hover_wraps_without_rewriting_the_accessible_label(
         f.apply(vec![Op::SetStyle(
             f.node,
             vec![
-                Style::Width(Length::Px(editor_width)),
+                Style::Width(Length::Px(f64::from(editor_width))),
                 Style::Height(Length::Px(240.)),
             ],
         )]);
