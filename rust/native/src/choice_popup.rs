@@ -38,6 +38,15 @@ pub(super) fn minimum_row_viewport(row_height: Pixels, described: bool) -> Size<
     )
 }
 
+#[cfg(feature = "native-tests")]
+#[derive(Clone, Copy)]
+pub(super) struct OptionProbe {
+    pub(super) bounds: Bounds<Pixels>,
+    #[cfg(all(test, feature = "native-image-tests"))]
+    pub(super) paint_clip: Bounds<Pixels>,
+    pub(super) color: gpui::Hsla,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub(super) open: bool,
@@ -50,8 +59,7 @@ pub(super) struct State {
     pub(super) trigger: Rc<Cell<Bounds<Pixels>>>,
     pub(super) popup_bounds: Rc<Cell<Bounds<Pixels>>>,
     #[cfg(feature = "native-tests")]
-    pub(super) option_probes:
-        Rc<RefCell<std::collections::BTreeMap<String, super::native_test::Probe>>>,
+    pub(super) option_probes: Rc<RefCell<std::collections::BTreeMap<String, OptionProbe>>>,
 }
 impl State {
     #[cfg(feature = "native-tests")]
@@ -316,12 +324,14 @@ pub(super) fn element_within(
                     let id = item.id.clone();
                     row = row.child(
                         canvas(
-                            |bounds, _, _| bounds,
-                            move |_, bounds, window, _| {
+                            |_, _, _| (),
+                            move |bounds, (), window, _| {
                                 probes.borrow_mut().insert(
                                     id,
-                                    super::native_test::Probe {
+                                    OptionProbe {
                                         bounds,
+                                        #[cfg(all(test, feature = "native-image-tests"))]
+                                        paint_clip: window.content_mask().bounds,
                                         color: window.text_style().color,
                                     },
                                 );
