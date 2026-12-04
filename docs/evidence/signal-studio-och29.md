@@ -107,9 +107,12 @@ python3 scripts/test_signal_studio.py --output scratch/signal-input
 ```
 
 The harness owns/reaps its child, records revision/dirty state, toolchain, hardware,
-full application log and JSON measurements. Its elapsed deadline includes startup
-and closes the child on failure. Foreground render callbacks are used: the first
-background experiment did not progress to layout on this desktop.
+full application log and JSON measurements. It drains one merged pipe while the
+workload runs. Native trace records are written as complete lines so the drop and
+render checkpoints can be compared in their emitted order. The elapsed deadline
+includes startup and closes the child on failure. Foreground render callbacks
+are used: the first background experiment did not progress to layout on this
+desktop.
 
 The separate AppKit walkthrough passes real canvas/chart/component input and
 wide/compact/wide resizing. It checks exactly one accessible canvas, chart,
