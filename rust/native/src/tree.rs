@@ -4331,7 +4331,8 @@ impl Plan<'_> {
                     row = Some(id);
                 }
                 Some(Role::Strip) => {
-                    if !row.is_some_and(|row| unpaired_rows.remove(&row))
+                    let paired = row.is_some_and(|row| unpaired_rows.remove(&row));
+                    if !paired
                         || node.children.is_empty()
                         || node.children.iter().any(|child| {
                             !self.node(*child).is_ok_and(|child| {
