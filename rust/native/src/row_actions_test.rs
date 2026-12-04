@@ -2,8 +2,8 @@
 use super::popover_semantics_test::{apply, ax, button, draw, events, handler, id, with_view};
 use super::*;
 use gpui::{
-    Entity, Modifiers, Pixels, Point, TouchEvent, TouchId, TouchPhase, VisualTestContext,
-    accesskit, point,
+    Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels, PlatformInput, Point,
+    TouchEvent, TouchId, TouchPhase, VisualTestContext, accesskit, point,
 };
 use gpuio_protocol::{
     list::{Config as ListConfig, IdRun, Order, Row, ScrollPolicy},
@@ -46,10 +46,12 @@ fn row(row: i64, reveal: Reveal, actions: &[(i64, &str, u32)]) -> Vec<Op> {
             vec![
                 Style::Width(Length::Px(100.)),
                 Style::Height(Length::Px(30.)),
-                Style::Background(Color::Rgba(*color)),
+                Style::Background(Color::Rgba(i64::from(*color))),
                 Style::State(
                     1,
-                    vec![Field::Background(Fill::Solid(Color::Rgba(COPY_FOCUS)))],
+                    vec![Field::Background(Fill::Solid(Color::Rgba(i64::from(
+                        COPY_FOCUS,
+                    ))))],
                 ),
             ],
         ));
@@ -204,13 +206,18 @@ fn row_actions_follow_window_pointer_and_existing_keyboard_and_ax_targets() {
         draw(cx);
         assert_eq!(cx.a11y_tree().unwrap().focus, copy_ax);
         assert!(paints(cx, COPY_FOCUS) && paints(cx, EDIT) && !paints(cx, ADJACENT));
-        let keystroke = Keystroke::parse("enter").unwrap();
-        cx.simulate_event(KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: false,
-            prefer_character_input: false,
+        cx.update(|window, cx| {
+            let keystroke = Keystroke::parse("enter").unwrap();
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
         });
-        cx.simulate_event(KeyUpEvent { keystroke });
         pressed(transport, Some(13));
         cx.simulate_keystrokes("shift-tab");
         draw(cx);
