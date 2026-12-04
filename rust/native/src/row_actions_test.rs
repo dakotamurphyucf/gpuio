@@ -15,6 +15,13 @@ const COPY_FOCUS: u32 = 0x1188ddff;
 const EDIT: u32 = 0x227744ff;
 const ADJACENT: u32 = 0xbb6644ff;
 const ALWAYS: u32 = 0x668844ff;
+const FIRST_ROW: i64 = 3;
+const FIRST_COPY: i64 = 6;
+const FIRST_EDIT: i64 = 7;
+const SECOND_ROW: i64 = 8;
+const SECOND_COPY: i64 = 11;
+const ALWAYS_ROW: i64 = 12;
+const ALWAYS_BUTTON: i64 = 15;
 
 fn row(row: i64, reveal: Reveal, actions: &[(i64, &str, u32)]) -> Vec<Op> {
     let body = row + 1;
@@ -113,7 +120,9 @@ fn pressed(transport: &Transport, expected: Option<i64>) {
 fn row_actions_follow_window_pointer_and_existing_keyboard_and_ax_targets() {
     with_view(|owner, cx, transport| {
         let list = id(2);
-        let rows: Vec<_> = [10, 20, 30]
+        // The retained arena appends one slot per Create, so keep the fixture's
+        // row, content, strip, and action slots contiguous in creation order.
+        let rows: Vec<_> = [FIRST_ROW, SECOND_ROW, ALWAYS_ROW]
             .into_iter()
             .enumerate()
             .map(|(index, slot)| Row {
@@ -154,16 +163,23 @@ fn row_actions_follow_window_pointer_and_existing_keyboard_and_ax_targets() {
             ),
         ];
         operations.extend(row(
-            10,
+            FIRST_ROW,
             Reveal::HoverOrFocus,
-            &[(13, "Copy first", COPY), (14, "Edit first", EDIT)],
+            &[
+                (FIRST_COPY, "Copy first", COPY),
+                (FIRST_EDIT, "Edit first", EDIT),
+            ],
         ));
         operations.extend(row(
-            20,
+            SECOND_ROW,
             Reveal::HoverOrFocus,
-            &[(23, "Copy next", ADJACENT)],
+            &[(SECOND_COPY, "Copy next", ADJACENT)],
         ));
-        operations.extend(row(30, Reveal::Always, &[(33, "Always available", ALWAYS)]));
+        operations.extend(row(
+            ALWAYS_ROW,
+            Reveal::Always,
+            &[(ALWAYS_BUTTON, "Always available", ALWAYS)],
+        ));
         operations.extend([
             Op::Splice(list, 0, 0, rows.iter().map(|row| row.node).collect()),
             Op::SetListRows(list, rows),
@@ -175,14 +191,14 @@ fn row_actions_follow_window_pointer_and_existing_keyboard_and_ax_targets() {
         assert_eq!(semantic.role(), accesskit::Role::Button);
         assert!(semantic.supports_action(accesskit::Action::Click));
         let edit_ax = ax(cx, "Edit first").0;
-        let copy = button_bounds(owner, cx, 13);
-        let adjacent = button_bounds(owner, cx, 23);
+        let copy = button_bounds(owner, cx, FIRST_COPY);
+        let adjacent = button_bounds(owner, cx, SECOND_COPY);
         let outside = point(px(540.), px(460.));
 
         pointer(cx, outside);
         assert!(!paints(cx, COPY) && !paints(cx, EDIT) && !paints(cx, ADJACENT));
         assert!(paints(cx, ALWAYS));
-        assert_eq!(button_bounds(owner, cx, 13), copy);
+        assert_eq!(button_bounds(owner, cx, FIRST_COPY), copy);
         assert_eq!(ax(cx, "Copy first").0, copy_ax);
         assert_eq!(ax(cx, "Edit first").0, edit_ax);
         let open_ax = ax(cx, "Open").0;
@@ -199,7 +215,7 @@ fn row_actions_follow_window_pointer_and_existing_keyboard_and_ax_targets() {
 
         // Accessibility activation still reaches the exact hidden button.
         invoke_ax(cx, copy_ax, accesskit::Action::Click);
-        pressed(transport, Some(13));
+        pressed(transport, Some(FIRST_COPY));
         assert!(!paints(cx, COPY));
         invoke_ax(cx, open_ax, accesskit::Action::Focus);
         cx.simulate_keystrokes("tab");
@@ -218,7 +234,7 @@ fn row_actions_follow_window_pointer_and_existing_keyboard_and_ax_targets() {
             );
             window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
         });
-        pressed(transport, Some(13));
+        pressed(transport, Some(FIRST_COPY));
         cx.simulate_keystrokes("shift-tab");
         draw(cx);
         assert_eq!(cx.a11y_tree().unwrap().focus, open_ax);
@@ -229,7 +245,7 @@ fn row_actions_follow_window_pointer_and_existing_keyboard_and_ax_targets() {
         assert!(paints(cx, COPY) && paints(cx, EDIT) && !paints(cx, ADJACENT));
         pointer(cx, copy.center());
         cx.simulate_click(copy.center(), Modifiers::default());
-        pressed(transport, Some(13));
+        pressed(transport, Some(FIRST_COPY));
         invoke_ax(cx, open_ax, accesskit::Action::Focus);
         pointer(cx, point(px(30.), adjacent.center().y));
         assert!(!paints(cx, COPY) && !paints(cx, EDIT) && paints(cx, ADJACENT));
@@ -251,10 +267,13 @@ fn row_actions_follow_window_pointer_and_existing_keyboard_and_ax_targets() {
         apply(
             owner,
             cx,
-            vec![Op::SetRowActions(id(10), Some(Role::Row(Reveal::Always)))],
+            vec![Op::SetRowActions(
+                id(FIRST_ROW),
+                Some(Role::Row(Reveal::Always)),
+            )],
         );
         assert!(paints(cx, COPY) && paints(cx, EDIT) && !paints(cx, ADJACENT));
         assert_eq!(ax(cx, "Copy first").0, copy_ax);
-        assert_eq!(button_bounds(owner, cx, 13), copy);
+        assert_eq!(button_bounds(owner, cx, FIRST_COPY), copy);
     });
 }
