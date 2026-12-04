@@ -298,9 +298,9 @@ let run ~smoke ~background ~native_entities ~metal_memory ~presentation =
         assert (clean ());
         emit "checkpoint" [%sexp (cycle : int), (App.diagnostics app : App.Diagnostics.t)];
         let response =
-          (* The collector can spend 20 seconds in RSS, footprint and vmmap
-             commands. Allow time to notice the checkpoint and check the results. *)
-          Eio.Time.with_timeout_exn clock 30. (fun () -> Eio.Buf_read.line input)
+          (* The collector can spend 26 seconds in RSS, footprint and vmmap
+             commands including recovery. Allow time to check the results. *)
+          Eio.Time.with_timeout_exn clock 35. (fun () -> Eio.Buf_read.line input)
         in
         assert (String.equal response (sprintf "continue %d" cycle))
       done;

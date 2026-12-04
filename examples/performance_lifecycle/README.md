@@ -59,10 +59,13 @@ Add `--physical-memory` to collect `/usr/bin/footprint` JSON and raw
 checks the exact owned PID, byte units, all category fields and tool diagnostics
 before acknowledging the next cycle. Errors, warnings, timeouts and partial
 output are retained; incomplete observations cannot pass. The collector allows
-up to two seconds for RSS, six for footprint and twelve for vmmap, with one
-attempt per command and each bounded by the remaining workload time. The
-application waits up to 30 seconds for the numbered checkpoint acknowledgement,
-leaving time to observe the checkpoint and validate the results.
+up to two seconds for RSS, six for footprint and twelve for vmmap. It permits
+one six-second vmmap retry per run after the recognized timed-out task-port
+diagnostic. The original footprint must pass the surface check and the same
+unreaped child must remain alive at the held checkpoint. Both attempts are
+retained. Only validated footprint and complete clean vmmap files qualify.
+The remaining workload time caps each command. The application waits up to 35
+seconds for the numbered checkpoint acknowledgement.
 No privilege escalation or machine-wide setting changes are performed.
 
 This audit intentionally runs separately from responsiveness measurements: OS
