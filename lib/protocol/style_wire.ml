@@ -110,7 +110,7 @@ module Field = struct
     | Border_style of int64
     | Aspect_ratio of float
     | Disabled of bool
-    | Grid_location of Grid_location.t
+    | Grid_location of Grid_location_wire.t
   [@@deriving bin_io, equal, sexp_of]
 end
 
