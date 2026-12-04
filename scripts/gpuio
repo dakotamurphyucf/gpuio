@@ -24,6 +24,10 @@ command=${1:-help}
 if [ "$#" -gt 0 ]; then shift; fi
 case "$command" in
   bootstrap)
+    case "$*" in
+      ""|--compiler-only) ;;
+      *) echo 'Usage: ./scripts/gpuio bootstrap [--compiler-only]' >&2; exit 2 ;;
+    esac
     for tool in opam git curl cargo rustup python3 pkg-config; do
       command -v "$tool" >/dev/null || { echo "Missing prerequisite: $tool" >&2; exit 1; }
     done
@@ -39,10 +43,15 @@ case "$command" in
       opam switch create --root "$GPUIO_OPAM_ROOT" --no-switch -y gpuio \
         ocaml-base-compiler.5.3.0 --jobs="$GPUIO_JOBS"
     fi
-    opam install --root "$GPUIO_OPAM_ROOT" --switch gpuio ./gpuio.opam \
-      --locked --deps-only --with-test --with-dev-setup --jobs="$GPUIO_JOBS" -y
-    rustup toolchain install 1.97.1 --profile minimal --component rustfmt \
-      --component clippy --component rust-analyzer --component rust-src
+    if [ "${1:-}" = --compiler-only ]; then
+      rust_toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+      rustup toolchain install "$rust_toolchain" --profile minimal
+    else
+      opam install --root "$GPUIO_OPAM_ROOT" --switch gpuio ./gpuio.opam \
+        --locked --deps-only --with-test --with-dev-setup --jobs="$GPUIO_JOBS" -y
+      rustup toolchain install 1.97.1 --profile minimal --component rustfmt \
+        --component clippy --component rust-analyzer --component rust-src
+    fi
     mkdir -p scratch
     ;;
   exec)
@@ -98,7 +107,7 @@ case "$command" in
     git status --short
     ;;
   *)
-    echo 'Usage: ./scripts/gpuio {bootstrap|exec COMMAND...|build|test|fmt|check-fmt|lint|doctor|smoke [--self-test|--two-windows]}'
+    echo 'Usage: ./scripts/gpuio {bootstrap [--compiler-only]|exec COMMAND...|build|test|fmt|check-fmt|lint|doctor|smoke [--self-test|--two-windows]}'
     [ "$command" = help ] || exit 2
     ;;
 esac
