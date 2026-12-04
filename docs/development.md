@@ -184,6 +184,46 @@ failure does not hide later independent scenarios. Other multi-command families
 retain their existing fail-fast behavior. Inspect all
 failed steps and their uploaded logs before fixing the next batch of CI issues.
 
+### Focused macOS popup and chart diagnosis
+
+Foundation's manual dispatch accepts `mode=popup-chart` for the native AppKit
+popup queue and chart focus fixture. Dispatch the existing workflow against a
+branch of this repository containing that mode:
+
+```sh
+gh workflow run foundation.yml --repo dakotamurphyucf/gpuio \
+  --ref BRANCH -f mode=popup-chart -f popup_repeats=3
+```
+
+The hosted job uses the regular macOS runner and display setup. It installs the
+pinned OCaml compiler and headers used by the Rust FFI crates and builds only the
+`native_menu_popup_queue` test with the regular `native-tests` Cargo features.
+It compiles once and runs the same executable in one to five fresh processes
+(one by default), stopping at the first failing or timed-out iteration. The
+`macos-popup-chart-diagnostic` artifact holds display, build and fixture logs.
+The job can restore the existing Foundation compiler and Cargo source cache.
+`-f clean_build=true` bypasses it. The job starts with fresh Cargo build output
+and does not upload a dependency or target cache. A cache miss still requires
+installing OCaml and building GPUI and its Rust dependencies on the runner.
+
+Omit `mode` for the full manual run. The diagnostic has its own concurrency
+group and check name. The complete Foundation matrix and extracted-app
+qualification still run on pull requests, pushes to `main`, and full
+dispatches. A passing diagnostic qualifies only this fixture.
+
+For a failure in an existing Foundation run, use the failed step's name and
+its logged command to find the matching `run:` block in
+[the workflow](../.github/workflows/foundation.yml) at that run's revision.
+Reproduce its narrow test command and feature flags with the normal toolchain
+and any display or build prerequisites from that step. For example, the popup
+queue and chart focus step in the required suite runs this command from a
+configured worktree on macOS:
+
+```sh
+./scripts/gpuio exec cargo test --locked -p gpuio-native \
+  --features native-tests --test native_menu_popup_queue
+```
+
 ## CI storage
 
 Hosted CI caches the isolated opam switch and downloaded Cargo sources, then
