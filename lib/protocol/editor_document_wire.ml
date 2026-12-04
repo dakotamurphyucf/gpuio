@@ -456,7 +456,7 @@ module Assistance = struct
     [@@deriving bin_io, equal]
 
     let text_field ~max_font : Style_wire.Field.t -> bool = function
-      | Foreground _ -> true
+      | Foreground (Rgba value) -> Int64.(value >= 0L && value <= 0xffff_ffffL)
       | Font_size size -> Float.(size >= 8. && size <= max_font)
       | Font_family name -> Completion.valid_line name ~max_bytes:128
       | Font_weight weight -> Int64.(weight >= 100L && weight <= 900L)

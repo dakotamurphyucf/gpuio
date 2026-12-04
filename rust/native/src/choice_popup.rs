@@ -374,6 +374,15 @@ pub(super) fn element_within(
                     row = row.child(element);
                 }
                 let label = gpui::SharedString::from(item.label.clone());
+                let bounded_label = |label| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(label)
+                };
                 let detail = details.as_ref().and_then(|rows| rows.get(index)?.as_ref());
                 row = if let Some(detail) = detail {
                     let mut support = div()
@@ -391,16 +400,10 @@ pub(super) fn element_within(
                     }
                     row.aria_description(detail.clone())
                         .gap(layout.detail_gap())
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(label),
-                        )
+                        .child(bounded_label(label))
                         .child(support)
+                } else if matches!(layout, Layout::Completion { .. }) {
+                    row.child(bounded_label(label))
                 } else {
                     row.child(label)
                 };

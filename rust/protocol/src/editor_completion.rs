@@ -2,7 +2,7 @@
 use crate::{
     ResourceId,
     editor_document::Edit,
-    v1::{ChoiceAppearance, EditorSelection, Field, Style},
+    v1::{ChoiceAppearance, Color, EditorSelection, Field, Style},
 };
 use binprot::macros::BinProtWrite;
 
@@ -90,7 +90,7 @@ fn style_fields(styles: &[Style], states: &[i64], valid: impl Fn(&Field) -> bool
 
 fn text_field(field: &Field, max_font: f64) -> bool {
     match field {
-        Field::Foreground(_) => true,
+        Field::Foreground(Color::Rgba(value)) => (0..=i64::from(u32::MAX)).contains(value),
         Field::FontSize(size) => (8. ..=max_font).contains(size),
         Field::FontFamily(name) => valid_line(name, 128),
         Field::FontWeight(weight) => (100..=900).contains(weight),

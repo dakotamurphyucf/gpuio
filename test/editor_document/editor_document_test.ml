@@ -460,7 +460,7 @@ let%expect_test "bounded completion and its exact dismissal match the native bri
     ; heading_icon = Some (Gpuio_protocol.Resource_id.create ~slot:4L ~generation:7L |> ok)
     }
   in
-  let styled appearance =
+  let styled appearance : Bridge.Editor_document.Assistance.Request.t =
     Present_styled_completion
       (2L, 9L, Caret_or_editor_strip, appearance, List.take described_payload 1)
   in
@@ -468,11 +468,17 @@ let%expect_test "bounded completion and its exact dismissal match the native bri
     String.equal
       (send (styled appearance))
       "\x18\x03\x0b\x03doc\x02\x0e\x02\x09\x01\x00\x00\x00\x00\x00\xa0t@\x00\x00\x00\x00\x00\x00:@\x06\x04None\x00\x00\x00\x0bCompletions\x00\x00\x00\x00\x00\x00\x1c@\x00\x00\x00\x00\x00\x80f@\x00\x00\x01\x04\x07\x01\x02\xce\xbb\x03\x04\x02\xc3\xa9\x05\x03\x01\x03cap");
-  assert (
-    Result.is_error
-      (Bridge.Message.encode
-         (Editor_document
-            (3L, Assistance (document, styled { appearance with max_height = 68. })))));
+  let invalid =
+    [ { appearance with max_height = 68. }
+    ; { appearance with heading_style = [ Fields [ Foreground (Token 1L) ] ] }
+    ; { appearance with detail_style = [ Fields [ Foreground (Rgba (-1L)) ] ] }
+    ]
+  in
+  List.iter invalid ~f:(fun appearance ->
+    assert (
+      Result.is_error
+        (Bridge.Message.encode
+           (Editor_document (3L, Assistance (document, styled appearance))))));
   assert (
     String.equal
       (send (Dismiss_completion (2L, 9L)))

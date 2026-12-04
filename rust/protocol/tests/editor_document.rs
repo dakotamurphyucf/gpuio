@@ -746,7 +746,7 @@ fn completion_appearance_has_paired_bounded_encoding() {
         ResourceId,
         editor_assistance::Request as Assistance,
         editor_completion::{Appearance, Candidate, DescribedCandidate, Placement},
-        v1::{ChoiceAppearance, Field, Style},
+        v1::{ChoiceAppearance, Color, Field, Style},
     };
     let handle = Handle {
         id: "doc".into(),
@@ -813,6 +813,14 @@ fn completion_appearance_has_paired_bounded_encoding() {
         },
         Appearance {
             detail_style: vec![Style::State(1, vec![Field::FontSize(11.)])],
+            ..appearance.clone()
+        },
+        Appearance {
+            heading_style: vec![Style::Fields(vec![Field::Foreground(Color::Token(1))])],
+            ..appearance.clone()
+        },
+        Appearance {
+            detail_style: vec![Style::Fields(vec![Field::Foreground(Color::Rgba(-1))])],
             ..appearance.clone()
         },
     ] {
