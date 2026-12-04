@@ -100,9 +100,9 @@ let%expect_test
     "current epoch rejects old and future native responses before opening windows"
   =
   let module Wire = Gpuio_protocol.Wire in
-  assert (Int64.equal Wire.version 9L);
+  assert (Int64.equal Wire.version 10L);
   List.iter
-    [ 0L; 1L; 2L; 3L; 4L; 5L; 6L; 7L; 8L; 10L; Int64.max_value ]
+    [ 0L; 1L; 2L; 3L; 4L; 5L; 6L; 7L; 8L; 9L; 11L; Int64.max_value ]
     ~f:(fun protocol_version ->
       assert (
         Result.is_error

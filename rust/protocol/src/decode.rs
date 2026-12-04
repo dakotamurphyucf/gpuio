@@ -1385,6 +1385,21 @@ impl Decoder<'_> {
             126 => Op::SetPaletteLayout(self.node()?, self.option(Self::palette_layout)?),
             127 => Op::SetPaletteObserved(self.node()?, self.boolean()?),
             129 => Op::SetEditorDocument(self.node()?, self.editor_document_handle()?),
+            130 => Op::SetRowActions(
+                self.node()?,
+                self.option(|d| {
+                    use crate::row_actions::{Reveal, Role};
+                    match d.tag()? {
+                        0 => match d.tag()? {
+                            0 => Ok(Role::Row(Reveal::Always)),
+                            1 => Ok(Role::Row(Reveal::HoverOrFocus)),
+                            _ => Err(DecodeError::Malformed),
+                        },
+                        1 => Ok(Role::Strip),
+                        _ => Err(DecodeError::Malformed),
+                    }
+                })?,
+            ),
             128 => Op::SetIconTransform(
                 self.node()?,
                 self.option(|d| {

@@ -20,6 +20,14 @@ module View : sig
   val with_key : t -> Gpuio.Key.t -> t
   val with_scrollbar : t -> Gpuio.Scrollbar.t option -> t Or_error.t
   val with_window_region : t -> Gpuio.Window_region.t option -> t Or_error.t
+
+  val row_action_strip
+    :  ?key:Gpuio.Key.t
+    -> ?style:Gpuio.Style.t
+    -> t list
+    -> t Or_error.t
+
+  val with_row_actions : t -> reveal:Gpuio.Row_actions.Reveal.t -> t Or_error.t
   val with_accessibility : t -> Gpuio.Accessibility.t -> t Or_error.t
 
   val with_menu_item_content

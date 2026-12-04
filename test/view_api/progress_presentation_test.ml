@@ -225,7 +225,7 @@ let%expect_test "extended progress opcode and capability match Rust" =
   assert (
     String.equal
       (Wire.Message.encode (Hello (Wire.version, 576460752303423488L)) |> ok |> hex)
-      "0009fc0000000000000008");
+      "000afc0000000000000008");
   print_endline "operation 66; progress presentation capability 59";
   [%expect {| operation 66; progress presentation capability 59 |}]
 ;;

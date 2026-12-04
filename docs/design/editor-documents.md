@@ -313,8 +313,8 @@ label and describes the optional detail to assistive technologies. A batch
 preserves order and accepts up to 32 candidates, 256 bytes per label, 16 KiB per
 replacement, and 64 KiB of combined label, detail and replacement bytes.
 `Candidate.create` retains its original signature and plain offers retain their
-original payload. Described offers use operation 12 of the
-[paired epoch 9 bridge](bridge-v1.md#exact-version-boundary). Install the matching
+original payload. Described offers use operation 12, introduced in [bridge epoch 9](bridge-v1.md#exact-version-boundary).
+Install the matching
 OCaml and native libraries together.
 
 `Gpuio_eio.Editor_document.Completion.present` uses the exact current assistance

@@ -634,6 +634,23 @@ val hover_card
 
 val row : ?key:Key.t -> ?style:Style.t -> 'action t list -> 'action t
 
+(** Ordinary, keyed buttons occupy the same layout slots in both presentation
+    states. The strip needs an enclosing [with_row_actions] container. *)
+val row_action_strip
+  :  ?key:Key.t
+  -> ?style:Style.t
+  -> 'action t list
+  -> 'action t Core.Or_error.t
+
+(** Adds native presentation coordination to an ordinary container with exactly
+    one strip in its descendants. Nested row owners keep their own strips.
+    The row adds no focus or accessibility stop. The strip's existing buttons
+    keep their native focus order, semantics and enabled policy. *)
+val with_row_actions
+  :  'action t
+  -> reveal:Row_actions.Reveal.t
+  -> 'action t Core.Or_error.t
+
 (** A composed custom title bar with native drag/double-click behavior. Use with
     [Window.Chrome.Custom]. It reserves 80 logical pixels on macOS while windowed,
     12 otherwise; its minimum height is 34. Feed the current backend and fullscreen
@@ -1913,6 +1930,7 @@ module Expert : sig
     ; text_shimmer : Text_shimmer.Config.t option
     ; scrollbar : Scrollbar.t option
     ; window_region : Window_region.t option
+    ; row_actions : Gpuio_protocol.Row_actions_wire.t option
     ; link : Link.Config.t option
     ; style : Style.t
     ; on_click : (unit -> 'action) option

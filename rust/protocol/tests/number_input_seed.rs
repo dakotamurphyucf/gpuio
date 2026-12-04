@@ -58,10 +58,10 @@ fn negotiated_mount_seed_has_independent_hello_bytes() {
     assert_eq!(CAP_NUMBER_INPUT_DRAFT, 1_i64 << 53);
     assert_eq!(
         hex(&bytes(&Message::Hello(VERSION, CAP_NUMBER_INPUT_DRAFT))),
-        "0009fc0000000000002000"
+        "000afc0000000000002000"
     );
     assert_eq!(
         hex(&bytes(&Message::Hello(VERSION, CAPABILITIES))),
-        "0009fcffffffffffffff7f"
+        "000afcffffffffffffff7f"
     );
 }

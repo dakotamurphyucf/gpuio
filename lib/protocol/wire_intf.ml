@@ -1000,6 +1000,7 @@ module type S = sig
       | Set_palette_observed of Node_id.t * bool
       | Set_icon_transform of Node_id.t * Icon_transform_wire.t option
       | Set_editor_document of Node_id.t * Editor_document.Handle.t
+      | Set_row_actions of Node_id.t * Row_actions_wire.t option
     [@@deriving bin_io, equal, sexp_of]
   end
 

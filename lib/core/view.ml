@@ -338,6 +338,7 @@ type 'action t =
   ; text_shimmer : Text_shimmer.Config.t option
   ; scrollbar : Scrollbar.t option
   ; window_region : Window_region.t option
+  ; row_actions : Gpuio_protocol.Row_actions_wire.t option
   ; link : Link.Config.t option
   ; style : Style.t
   ; on_click : (unit -> 'action) option
@@ -435,6 +436,7 @@ let text ?key ?(style = Style.empty) text =
   ; text_shimmer = None
   ; scrollbar = None
   ; window_region = None
+  ; row_actions = None
   ; link = None
   ; style
   ; on_hover = None
@@ -753,6 +755,7 @@ let container ?key ?(style = Style.empty) defaults children =
   ; text_shimmer = None
   ; scrollbar = None
   ; window_region = None
+  ; row_actions = None
   ; link = None
   ; style = Style.merge [ Style.create_exn defaults; style ]
   ; on_hover = None
@@ -888,6 +891,7 @@ let button
   ; text_shimmer = None
   ; scrollbar = None
   ; window_region = None
+  ; row_actions = None
   ; link = None
   ; style = button_style style
   ; on_hover = None
@@ -1009,6 +1013,7 @@ let toggle
   ; text_shimmer = None
   ; scrollbar = None
   ; window_region = None
+  ; row_actions = None
   ; link = None
   ; style = Style.merge [ defaults; style ]
   ; on_hover = None
@@ -1467,6 +1472,31 @@ let row ?key ?style children =
   container ?key ?style [ Display Flex; Direction Row ] children
 ;;
 
+let row_action_strip ?key ?style actions =
+  if
+    List.is_empty actions
+    || not
+         (List.for_all actions ~f:(fun action ->
+            match action.kind with
+            | Button | Command_button -> true
+            | _ -> false))
+  then Or_error.error_string "a row action strip requires ordinary buttons"
+  else Ok { (row ?key ?style actions) with row_actions = Some Strip }
+;;
+
+let with_row_actions t ~reveal =
+  let rec count strips child =
+    match child.row_actions with
+    | Some Strip -> strips + 1
+    | Some (Row _) -> strips
+    | None -> List.fold child.children ~init:strips ~f:count
+  in
+  match t.kind, t.row_actions with
+  | Container, (None | Some (Row _)) when List.fold t.children ~init:0 ~f:count = 1 ->
+    Ok { t with row_actions = Some (Row reveal) }
+  | _ -> Or_error.error_string "row actions require one strip inside an ordinary row"
+;;
+
 let title_bar ?key ?style ~backend ~fullscreen children =
   let inset =
     match backend with
@@ -1631,6 +1661,7 @@ let validate_passive_children ?(allow_progress = false) ~context ~validate_style
         || Option.is_some child.on_click
         || Option.is_some child.on_hover
         || Option.is_some child.window_region
+        || Option.is_some child.row_actions
         || Option.is_some child.command_binding_scope
         || Option.exists child.image ~f:(fun image -> Option.is_some image.on_change)
         || Option.exists child.animation ~f:(fun animation ->
@@ -2756,6 +2787,7 @@ let editor_view
   ; text_shimmer = None
   ; scrollbar = None
   ; window_region = None
+  ; row_actions = None
   ; link = None
   ; style
   ; on_hover = None
@@ -2855,6 +2887,7 @@ let radio_group ?key ?(style = Style.empty) ?appearance ?tab_order ~config ~on_s
   ; text_shimmer = None
   ; scrollbar = None
   ; window_region = None
+  ; row_actions = None
   ; link = None
   ; style
   ; on_hover = None
@@ -3331,6 +3364,7 @@ let combobox
   ; text_shimmer = None
   ; scrollbar = None
   ; window_region = None
+  ; row_actions = None
   ; link = None
   ; style
   ; on_hover = None
@@ -4310,6 +4344,7 @@ module Expert = struct
     ; text_shimmer : Text_shimmer.Config.t option
     ; scrollbar : Scrollbar.t option
     ; window_region : Window_region.t option
+    ; row_actions : Gpuio_protocol.Row_actions_wire.t option
     ; link : Link.Config.t option
     ; style : Style.t
     ; on_click : (unit -> 'action) option

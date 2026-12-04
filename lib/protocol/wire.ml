@@ -34,8 +34,8 @@ module Desktop = Desktop_wire
 module Notification = Notification_wire
 module Grid_location = Grid_location_wire
 
-(* Epoch 9 adds described retained editor completion requests. *)
-let version = 9L
+(* Epoch 10 adds typed row action presentation. *)
+let version = 10L
 let capabilities = 9223372036854775807L
 let max_message_bytes = 1_048_576
 
@@ -993,6 +993,7 @@ module Op = struct
     | Set_palette_observed of Node_id.t * bool
     | Set_icon_transform of Node_id.t * Icon_transform_wire.t option
     | Set_editor_document of Node_id.t * Editor_document.Handle.t
+    | Set_row_actions of Node_id.t * Row_actions_wire.t option
   [@@deriving bin_io, equal, sexp_of]
 end
 
