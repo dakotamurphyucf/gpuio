@@ -38,11 +38,11 @@ impl Active {
 
     pub(in crate::host) fn painted_active_row(
         &self,
-    ) -> Option<(String, Bounds<Pixels>, Bounds<Pixels>)> {
+    ) -> Option<(String, choice_popup::OptionProbe)> {
         let popup = self.popup.borrow();
         let id = popup.navigation.active.as_ref()?;
-        let row = popup.option_probes.borrow().get(id)?.bounds;
-        Some((id.clone(), row, popup.popup_bounds.get()))
+        let row = *popup.option_probes.borrow().get(id)?;
+        Some((id.clone(), row))
     }
 }
 

@@ -187,6 +187,18 @@ fn path_option(range: std::ops::Range<usize>, replacement: &str) -> DescribedCan
     }
 }
 
+fn fully_painted_row(row: crate::host::choice_popup::OptionProbe) -> gpui::Bounds<Pixels> {
+    assert_eq!(row.bounds.size.height, px(26.));
+    // A complete row can exactly meet the clip's bottom and right edges.
+    assert_eq!(
+        row.bounds.intersect(&row.paint_clip),
+        row.bounds,
+        "the laid-out row is clipped by {:?}",
+        row.paint_clip
+    );
+    row.bounds
+}
+
 #[test]
 fn path_completion_in_a_split_editor_keeps_full_rows_clickable() {
     let source = "(* é 😀 *)\r\nlet origin = \"src/helpe\"\r\n";
@@ -248,18 +260,17 @@ fn path_completion_in_a_split_editor_keeps_full_rows_clickable() {
         }
         let (editor, row, inspector) = f.cx.update(|_, cx| {
             let view = f.view.read(cx);
-            let (active, row, popup) = view
+            let (active, row) = view
                 .completion
                 .as_ref()
                 .unwrap()
                 .painted_active_row()
                 .unwrap();
             assert_eq!(active, last.to_string());
-            assert!(row.top() >= popup.top() + px(24.) && row.bottom() <= popup.bottom() - px(1.));
             let inspector_bounds = view.probes.borrow()[&inspector].bounds;
             (
                 view.editors[&f.node].input_bounds(cx),
-                row,
+                fully_painted_row(row),
                 inspector_bounds,
             )
         });
@@ -267,7 +278,6 @@ fn path_completion_in_a_split_editor_keeps_full_rows_clickable() {
             row.is_contained_within(&editor) && row.right() <= inspector.left(),
             "painted row {row:?} extends into the Inspector outside {editor:?}"
         );
-        assert_eq!(row.size.height, px(26.));
         if last == 0 {
             assert!(row.size.width >= px(320.));
             let state = f.state();
@@ -286,12 +296,13 @@ fn path_completion_in_a_split_editor_keeps_full_rows_clickable() {
         }
         let row = f.cx.update(|_, cx| {
             let view = f.view.read(cx);
-            view.completion
+            let (_, row) = view
+                .completion
                 .as_ref()
                 .unwrap()
                 .painted_active_row()
-                .unwrap()
-                .1
+                .unwrap();
+            fully_painted_row(row)
         });
         f.cx.simulate_click(row.center(), gpui::Modifiers::default());
         f.paint();
@@ -360,15 +371,13 @@ fn completion_retires_when_a_nested_clip_cannot_show_a_full_row() {
     f.paint();
     f.cx.update(|_, cx| {
         let view = f.view.read(cx);
-        let (_, row, popup) = view
+        let (_, row) = view
             .completion
             .as_ref()
             .unwrap()
             .painted_active_row()
             .unwrap();
-        assert_eq!(row.size.height, px(26.));
-        assert!(row.bottom() <= popup.bottom() - px(1.));
-        assert!(row.is_contained_within(&view.probes.borrow()[&clip].bounds));
+        assert!(fully_painted_row(row).is_contained_within(&view.probes.borrow()[&clip].bounds));
     });
     f.keys("escape");
 
