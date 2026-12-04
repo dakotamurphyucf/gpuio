@@ -438,6 +438,7 @@ module Assistance = struct
 
   module Information = struct
     let max_hover_bytes = 4_096
+    let max_styled_hover_bytes = 8_192
     let max_hover_spans = 256
     let max_label_bytes = 1_024
     let max_documentation_bytes = 4_096
@@ -456,7 +457,7 @@ module Assistance = struct
     let valid_hover = valid_text ~max_bytes:max_hover_bytes
 
     let valid_styled_hover (content : Text_content_wire.t) =
-      valid_hover content.text
+      valid_text ~max_bytes:max_styled_hover_bytes content.text
       && List.length content.spans <= max_hover_spans
       && Text_content_wire.valid content
     ;;

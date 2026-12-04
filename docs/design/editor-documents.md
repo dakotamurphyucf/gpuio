@@ -347,7 +347,7 @@ the delayed candidates.
 ## Passive hover and signature help
 
 `Gpuio.Editor_information.Hover.create` accepts up to 4,096 bytes of plain
-UTF-8 text. `Hover.create_styled` accepts the same text limit with up to 256
+UTF-8 text. `Hover.create_styled` accepts up to 8,192 UTF-8 bytes and 256
 ordered UTF-8 foreground runs from `Gpuio.Text_content` resolved against the
 supplied theme. Its passive card wraps within the visible editor viewport and
 can scroll long content. Accessibility exposes the exact underlying text.

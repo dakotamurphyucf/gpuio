@@ -7,6 +7,7 @@ module Hover = struct
     | Styled of Gpuio_protocol.Text_content_wire.t
 
   let max_text_bytes = Wire.max_hover_bytes
+  let max_styled_text_bytes = Wire.max_styled_hover_bytes
   let max_spans = Wire.max_hover_spans
 
   let create ~text =
@@ -17,7 +18,7 @@ module Hover = struct
 
   let create_styled content ~theme =
     if
-      (not (Wire.valid_hover (Text_content.text content)))
+      (not (Wire.valid_text ~max_bytes:max_styled_text_bytes (Text_content.text content)))
       || List.length (Text_content.spans content) > max_spans
     then Or_error.error_string "invalid editor hover text or foreground span count"
     else

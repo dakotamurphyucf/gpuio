@@ -2,6 +2,7 @@
 use binprot::macros::BinProtWrite;
 
 pub const MAX_HOVER_BYTES: usize = 4_096;
+pub const MAX_STYLED_HOVER_BYTES: usize = 8_192;
 pub const MAX_HOVER_SPANS: usize = 256;
 pub const MAX_LABEL_BYTES: usize = 1_024;
 pub const MAX_DOCUMENTATION_BYTES: usize = 4_096;

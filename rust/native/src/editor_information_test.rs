@@ -51,6 +51,17 @@ impl Fixture {
             .update(|_, cx| self.view.read(cx).information.as_ref()?.painted_panel())
     }
 
+    fn information_scroll(&mut self) -> gpui::ScrollHandle {
+        self.cx.update(|_, cx| {
+            self.view
+                .read(cx)
+                .information
+                .as_ref()
+                .and_then(|card| card.styled_scroll())
+                .expect("active styled hover scroll")
+        })
+    }
+
     fn move_information_pointer(&mut self, position: gpui::Point<Pixels>) {
         self.cx
             .simulate_mouse_move(position, None, gpui::Modifiers::default());
@@ -213,7 +224,7 @@ fn editor_information_hover_survives_actual_gap_and_panel_reflow() {
 fn editor_information_styled_hover_wraps_without_rewriting_the_accessible_label() {
     use gpuio_protocol::text_content::{Content as StyledText, Span};
 
-    let source = "let café = get(x)";
+    let source = format!("let café = get(x)\n{}", "second line\n".repeat(60));
     let text = concat!(
         "fun({request: {title: string; context: json}; mode: [`Review(string) | `Pass]})",
         " -> [`Accepted({summary: string; evidence: json}) | `Rejected(string)]",
@@ -221,7 +232,7 @@ fn editor_information_styled_hover_wraps_without_rewriting_the_accessible_label(
     );
     let mut sizes = Vec::new();
     for (width, height, editor_width) in [(1280., 800., 548.), (390., 760., 232.)] {
-        let mut f = Fixture::new(source);
+        let mut f = Fixture::new(&source);
         f.cx.simulate_resize(size(px(width), px(height)));
         f.cx.simulate_a11y_active(true);
         f.apply(vec![Op::SetStyle(
@@ -268,6 +279,7 @@ fn editor_information_styled_hover_wraps_without_rewriting_the_accessible_label(
         f.paint();
         assert!(f.information_panel().is_none());
         let short = "fun(json) -> string\nChecked · default";
+        f.move_pointer(4, 5);
         let at = f.ask_information(wire::Request::TriggerAtPointer);
         assert_eq!(f.information(&at, range, content(short)), Ok(ACK));
         f.paint();
@@ -281,8 +293,47 @@ fn editor_information_styled_hover_wraps_without_rewriting_the_accessible_label(
                 state.bridge_history_bytes(),
                 state.focus_handle(cx).is_focused(window)
             )),
-            (source.into(), (0, 0), 0, true)
+            (source.clone(), (0, 0), 0, true)
         );
+        if width == 390. {
+            f.cx.simulate_keystrokes("escape");
+            f.paint();
+            f.move_pointer(4, 5);
+            let at = f.ask_information(wire::Request::TriggerAtPointer);
+            let overflow = format!("{text}\n").repeat(16);
+            assert_eq!(f.information(&at, range, content(&overflow)), Ok(ACK));
+            f.paint();
+            let panel = f.information_panel().expect("painted overflowing hover");
+            let anchor = f.information_anchor().expect("still visible source anchor");
+            assert!(panel.top() >= anchor.bottom() || panel.bottom() <= anchor.top());
+            let position = panel.center();
+            f.move_information_pointer(position);
+            let scroll = f.information_scroll();
+            assert!(scroll.max_offset().y > px(0.));
+            assert_eq!(scroll.offset().y, px(0.));
+            let editor_offset = f.edit(|state, _, _| state.scroll_offset());
+            f.cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                        position,
+                        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-80.))),
+                        touch_phase: gpui::TouchPhase::Moved,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+            });
+            f.paint();
+            assert!(scroll.offset().y < px(0.));
+            assert_eq!(f.edit(|state, _, _| state.scroll_offset()), editor_offset);
+            assert_eq!(f.information_panel(), Some(panel));
+            let tree = f.cx.a11y_tree().expect("scrolling hover accessibility");
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(overflow.as_str()))
+            );
+        }
     }
     assert!(sizes[1].width < sizes[0].width);
     assert!(sizes[1].height > sizes[0].height);

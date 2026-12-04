@@ -483,9 +483,15 @@ let%expect_test
     String.equal
       (send (Present_information (2L, 9L, Some range, Info.Expert.to_wire (Hover hover))))
       "\x18\x03\x0b\x03doc\x02\x09\x02\x09\x01\x03\x04\x02\x02\xce\xbb\x01\x00\x02\xfd\x44\x33\x22\x11");
+  let whole = span ~start_byte:0 ~end_byte:2 in
+  assert (Result.is_error (Text.create "\xff"));
   assert (Result.is_error (Text.create "λ" ~spans:[ span ~start_byte:1 ~end_byte:2 ]));
+  assert (Result.is_error (Text.create "λ" ~spans:[ whole; whole ]));
+  let full = String.make Info.Hover.max_styled_text_bytes 'h' in
+  assert (Result.is_error (Info.Hover.create ~text:full));
+  assert (Result.is_ok (Text.create full |> ok |> styled));
   List.iter
-    [ ""; "in\000valid"; String.make (Info.Hover.max_text_bytes + 1) 'h' ]
+    [ ""; "in\000valid"; full ^ "h" ]
     ~f:(fun text -> assert (Result.is_error (Text.create text |> ok |> styled)));
   let too_many = Info.Hover.max_spans + 1 in
   let spans = List.init too_many ~f:(fun i -> span ~start_byte:i ~end_byte:(i + 1)) in

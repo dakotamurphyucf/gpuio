@@ -298,7 +298,8 @@ impl Decoder<'_> {
     fn editor_information(&mut self) -> Result<crate::editor_information::Content, DecodeError> {
         use crate::editor_information::{
             Content, MAX_DOCUMENTATION_BYTES, MAX_HOVER_BYTES, MAX_HOVER_SPANS, MAX_LABEL_BYTES,
-            MAX_PARAMETERS, MAX_PAYLOAD_BYTES, MAX_SIGNATURES, Parameter, Signature, Signatures,
+            MAX_PARAMETERS, MAX_PAYLOAD_BYTES, MAX_SIGNATURES, MAX_STYLED_HOVER_BYTES, Parameter,
+            Signature, Signatures,
         };
         let signatures = match self.tag()? {
             0 => {
@@ -308,7 +309,8 @@ impl Decoder<'_> {
             }
             1 => self.count(MAX_SIGNATURES)?,
             2 => {
-                let content = self.text_content_with_limits(MAX_HOVER_BYTES, MAX_HOVER_SPANS)?;
+                let content =
+                    self.text_content_with_limits(MAX_STYLED_HOVER_BYTES, MAX_HOVER_SPANS)?;
                 if content.text.is_empty() || content.text.contains('\0') {
                     return Err(DecodeError::Malformed);
                 }

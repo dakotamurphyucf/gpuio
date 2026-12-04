@@ -6,8 +6,8 @@ use super::{
     popup, tooltip,
 };
 use gpui::{
-    AnyElement, App, Bounds, Context, HighlightStyle, Keystroke, Pixels, Point, Role, StyledText,
-    Window, canvas, deferred, div, prelude::*, px, rgba,
+    AnyElement, App, Bounds, Context, HighlightStyle, Keystroke, Pixels, Point, Role, ScrollHandle,
+    StyledText, Window, canvas, deferred, div, prelude::*, px, rgba,
 };
 use gpuio_protocol::{
     NodeId,
@@ -79,6 +79,7 @@ pub(super) struct Active {
     content: Content,
     painted: Option<Layout>,
     hover: Option<Hover>,
+    styled_scroll: Option<ScrollHandle>,
 }
 
 impl Active {
@@ -103,6 +104,10 @@ impl Active {
 
     pub(in crate::host) fn painted_panel(&self) -> Option<Bounds<Pixels>> {
         self.hover.as_ref()?.panel.get().map(|panel| panel.bounds)
+    }
+
+    pub(in crate::host) fn styled_scroll(&self) -> Option<ScrollHandle> {
+        self.styled_scroll.clone()
     }
 }
 
@@ -131,12 +136,14 @@ impl View {
             }
             _ => None,
         };
+        let styled_scroll = matches!(content, Content::StyledHover(_)).then(ScrollHandle::new);
         self.information = Some(Active {
             ticket,
             range,
             content,
             painted: None,
             hover,
+            styled_scroll,
         });
         self.refresh_completion(window, cx);
         cx.notify();
@@ -265,7 +272,14 @@ impl View {
             .as_ref()
             .map(|position| active.layout(position, window));
         let layout = active.painted?;
-        let content = panel(&active.content, window, cx, painted_panel, layout);
+        let content = panel(
+            &active.content,
+            window,
+            cx,
+            painted_panel,
+            active.styled_scroll.as_ref(),
+            layout,
+        );
         Some(
             deferred(popup::Surface {
                 trigger: Rc::new(Cell::new(layout.anchor)),
@@ -311,6 +325,7 @@ fn panel(
     window: &Window,
     cx: &App,
     painted_panel: Option<Rc<Cell<Option<PaintedPanel>>>>,
+    styled_scroll: Option<&ScrollHandle>,
     layout: Layout,
 ) -> AnyElement {
     let width = layout.viewport.map_or(360., |viewport| {
@@ -334,9 +349,18 @@ fn panel(
         ),
         Content::StyledHover(content) => {
             let height = layout.viewport.map_or(px(180.), |viewport| {
-                (viewport.size.height - px(16.)).clamp(px(1.), px(180.))
+                let available_side = (layout.anchor.top() - viewport.top())
+                    .max(viewport.bottom() - layout.anchor.bottom())
+                    - px(PANEL_GAP as f32 + 8.);
+                available_side
+                    .max(px(32.))
+                    .min(viewport.size.height - px(16.))
+                    .clamp(px(1.), px(180.))
             });
+            // Keep wheel input in this surface. Scrolling the covered editor
+            // would invalidate the current source anchor as the card scrolls.
             base.aria_label("Hover information")
+                .occlude()
                 .w(gpui::Length::Auto)
                 .max_w(px(width as f32))
                 .max_h(height)
@@ -351,6 +375,7 @@ fn panel(
                         .min_w(px(0.))
                         .min_h(px(0.))
                         .overflow_y_scroll()
+                        .track_scroll(styled_scroll.expect("styled hover owns a scroll handle"))
                         .child(crate::styled_text::element(
                             content.text.clone().into(),
                             &content.spans,
