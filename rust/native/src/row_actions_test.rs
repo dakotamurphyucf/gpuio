@@ -1,11 +1,14 @@
 //! Native view on TestPlatform, with the existing buttons and accessibility adapter.
-use super::popover_semantics_test::{apply, ax, button, draw, events, id, with_view};
+use super::popover_semantics_test::{apply, ax, button, draw, events, handler, id, with_view};
 use super::*;
 use gpui::{
     Entity, Modifiers, Pixels, Point, TouchEvent, TouchId, TouchPhase, VisualTestContext,
     accesskit, point,
 };
-use gpuio_protocol::row_actions::{Reveal, Role};
+use gpuio_protocol::{
+    list::{Config as ListConfig, IdRun, Order, Row, ScrollPolicy},
+    row_actions::{Reveal, Role},
+};
 
 const COPY: u32 = 0x224488ff;
 const COPY_FOCUS: u32 = 0x1188ddff;
@@ -107,10 +110,47 @@ fn pressed(transport: &Transport, expected: Option<i64>) {
 #[test]
 fn row_actions_follow_window_pointer_and_existing_keyboard_and_ax_targets() {
     with_view(|owner, cx, transport| {
-        let mut operations = vec![Op::SetStyle(
-            id(0),
-            vec![Style::Fields(vec![Field::Display(1), Field::Direction(1)])],
-        )];
+        let list = id(2);
+        let rows: Vec<_> = [10, 20, 30]
+            .into_iter()
+            .enumerate()
+            .map(|(index, slot)| Row {
+                id: index as i64 + 1,
+                node: id(slot),
+            })
+            .collect();
+        let mut operations = vec![
+            Op::SetStyle(
+                id(0),
+                vec![Style::Fields(vec![Field::Display(1), Field::Direction(1)])],
+            ),
+            Op::Create(list, Kind::VirtualList, "".into(), Some(handler(2))),
+            Op::SetStyle(
+                list,
+                vec![
+                    Style::Width(Length::Px(430.)),
+                    Style::Height(Length::Px(175.)),
+                ],
+            ),
+            Op::SetListConfig(
+                list,
+                ListConfig {
+                    estimated_height: 45.,
+                    overscan: 45.,
+                    max_active: 8,
+                    scroll_policy: ScrollPolicy::KeepPosition,
+                    scrollbar: false,
+                    managed: false,
+                },
+            ),
+            Op::SetListOrder(
+                list,
+                Order {
+                    revision: 1,
+                    runs: vec![IdRun { first: 1, count: 3 }],
+                },
+            ),
+        ];
         operations.extend(row(
             10,
             Reveal::HoverOrFocus,
@@ -122,7 +162,11 @@ fn row_actions_follow_window_pointer_and_existing_keyboard_and_ax_targets() {
             &[(23, "Copy next", ADJACENT)],
         ));
         operations.extend(row(30, Reveal::Always, &[(33, "Always available", ALWAYS)]));
-        operations.push(Op::Splice(id(0), 1, 0, vec![id(10), id(20), id(30)]));
+        operations.extend([
+            Op::Splice(list, 0, 0, rows.iter().map(|row| row.node).collect()),
+            Op::SetListRows(list, rows),
+            Op::Splice(id(0), 1, 0, vec![list]),
+        ]);
         apply(owner, cx, operations);
         assert!(paints(cx, COPY) && paints(cx, EDIT) && paints(cx, ADJACENT) && paints(cx, ALWAYS));
         let (copy_ax, semantic) = ax(cx, "Copy first");
