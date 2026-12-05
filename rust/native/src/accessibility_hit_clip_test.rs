@@ -1,5 +1,8 @@
 //! Effective GPUI prepaint geometry through the virtual platform adapter.
-use gpui::{accesskit::Role, prelude::*, *};
+use gpui::{
+    Context, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement,
+    Styled, TestAppContext, Window, accesskit::Role, div, px,
+};
 
 struct Transcript {
     viewport_height: f32,
