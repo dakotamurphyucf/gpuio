@@ -612,10 +612,15 @@ IDs, actions and rich child subtrees. The synthetic group's ID derives from the
 list identity and full catalog group ID; scrolling its visual header away does
 not remove the group context. Visual headers are hidden decorative nodes inside
 that group, avoiding a second group announcement. Group names are no longer
-repeated as option descriptions. Flat collections retain direct option children.
+repeated as option descriptions. In the exposed accessibility tree, each named
+group directly contains its options, and a flat list directly contains its options.
+The raw tree can include transparent clipping nodes to limit point hits to the
+painted viewport. The platform filter preserves group and option relationships
+through those nodes.
 
-The capture resets before each list prepaint. Only current direct children are
-eligible; stale capture records cannot introduce new children. Grouping rejects
+The capture resets before each list prepaint. Grouping uses only current direct
+prepaint children, before point-hit clips enter the emitted tree. Stale capture
+records cannot introduce new children. Grouping rejects
 invalid, noncontiguous or duplicate members and occupied IDs without changing the
 tree. No offscreen options are materialized. This is the implementation contract;
 external AX/VoiceOver acceptance is still required.
