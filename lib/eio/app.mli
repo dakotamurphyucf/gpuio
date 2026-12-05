@@ -469,7 +469,9 @@ val set_motion : t -> Gpuio.Animation.Preference.t -> unit
 
 (** Up to 32 simultaneously live windows; closed slots are reused with new
     generations. Width/height are logical pixels in [1,16384]. Titles contain
-    1..4096 UTF-8 bytes without NUL. The component factory is invoked on the UI domain. *)
+    1..4096 UTF-8 bytes without NUL. The component factory is invoked on the UI domain.
+    The default retained-tree profile is [Standard]. Set [Editor_workspace] at
+    each opening of a window that needs the larger profile. *)
 val open_window
   :  t
   -> ?theme:Gpuio.Theme.t
@@ -477,6 +479,7 @@ val open_window
   -> ?chrome:Gpuio.Window.Chrome.t
   -> ?resizable:bool
   -> ?frame:Gpuio.Window_frame.t
+  -> ?retained_tree_profile:Gpuio.Window.Retained_tree_profile.t
   -> title:string
   -> width:float
   -> height:float

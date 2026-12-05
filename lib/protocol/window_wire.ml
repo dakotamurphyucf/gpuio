@@ -28,6 +28,13 @@ module Frame = struct
   ;;
 end
 
+module Retained_tree_profile = struct
+  type t =
+    | Standard
+    | Editor_workspace
+  [@@deriving bin_io, equal, sexp_of]
+end
+
 module Config = struct
   type t =
     { title : string

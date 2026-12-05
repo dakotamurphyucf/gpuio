@@ -190,7 +190,27 @@ counters, attached window/node generations and source selections.
 The 1,048,576-byte bridge envelope accommodates each value with room for
 correlation and batch metadata. Each request or response carries at most one
 full source. Existing live-editor limits include 2 MiB of history, an 8 MiB
-reservation per mounted editor, 64 MiB per window and 256 MiB per session.
+reservation per mounted editor, and a 256 MiB session ceiling. Windows use a
+64 MiB retained-tree budget by default. When the window keeps several editor
+tabs, a console and an editing sheet mounted at once, use the 80 MiB
+`Editor_workspace` profile.
+
+```ocaml
+Gpuio_eio.App.open_window
+  app
+  ~title:"Editor"
+  ~width:1280.
+  ~height:800.
+  ~retained_tree_profile:Editor_workspace
+  component
+```
+
+For configured opening, pass the same option to `Gpuio.Window.Config.create`.
+On reopen, supply the profile again for the new window. The profile limits the
+retained tree and checks intermediate operations during a transaction. A
+transaction that exceeds either the window or shared limit leaves its prior
+revision and contents in place.
+
 The retained registry reserves a further 1 MiB plus 48 KiB per open document
 within the shared session budget, up to 32 open documents. This covers the
 detached draft and lexical layer, persisted checkpoint, pending capture and

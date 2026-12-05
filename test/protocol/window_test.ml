@@ -94,6 +94,16 @@ let hex bytes =
 ;;
 
 let%expect_test "window command and configured-open independent fixtures" =
+  let config : Wire.Window.Config.t =
+    { title = "x"
+    ; width = 640.
+    ; height = 400.
+    ; focus = false
+    ; chrome = Hidden
+    ; resizable = false
+    ; frame = Window_wire.Frame.default
+    }
+  in
   let messages : Wire.Message.t list =
     [ Window_command (7L, id, Observe)
     ; Window_command (7L, id, Set_title "x")
@@ -105,17 +115,10 @@ let%expect_test "window command and configured-open independent fixtures" =
     ; Window_command (7L, id, Set_edited true)
     ; Window_command (7L, id, Set_document { path = None; edited = false })
     ; Window_command (7L, id, Set_document { path = Some "/tmp/\255"; edited = true })
-    ; Open_configured
-        ( 7L
-        , id
-        , { title = "x"
-          ; width = 640.
-          ; height = 400.
-          ; focus = false
-          ; chrome = Hidden
-          ; resizable = false
-          ; frame = Window_wire.Frame.default
-          } )
+    ; Open (7L, id, "x", 640., 400.)
+    ; Open_configured (7L, id, config)
+    ; Open_with_profile (7L, id, config, Standard)
+    ; Open_with_profile (7L, id, config, Editor_workspace)
     ]
   in
   List.iter messages ~f:(fun message ->
@@ -132,7 +135,10 @@ let%expect_test "window command and configured-open independent fixtures" =
 0b0700010601
 0b070001070000
 0b0700010701062f746d702fff01
+01070001017800000000000084400000000000007940
 0c07000101780000000000008440000000000000794000010000000000000034400000000000001040
+190700010178000000000000844000000000000079400001000000000000003440000000000000104000
+190700010178000000000000844000000000000079400001000000000000003440000000000000104001
 |}]
 ;;
 

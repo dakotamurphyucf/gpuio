@@ -102,8 +102,8 @@ fn grid_location_capability_matches_ocaml() {
     assert_eq!(CAP_GRID_LOCATION, 1_i64 << 55);
     assert_eq!(CAPABILITIES, i64::MAX);
     for (mask, expected) in [
-        (CAP_GRID_LOCATION, "000bfc0000000000008000"),
-        (CAPABILITIES, "000bfcffffffffffffff7f"),
+        (CAP_GRID_LOCATION, "000cfc0000000000008000"),
+        (CAPABILITIES, "000cfcffffffffffffff7f"),
     ] {
         assert_eq!(hex(&encode(&Message::Hello(VERSION, mask))), expected);
     }

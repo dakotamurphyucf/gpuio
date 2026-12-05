@@ -68,6 +68,6 @@ fn styled_text_has_a_distinct_negotiated_capability() {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>(),
-        "000bfcffffffffffffff7f"
+        "000cfcffffffffffffff7f"
     );
 }

@@ -71,7 +71,7 @@ let%expect_test "grid placement requires the matching native capability" =
     print_endline "");
   [%expect
     {|
-    000bfc0000000000008000
-    000bfcffffffffffffff7f
+    000cfc0000000000008000
+    000cfcffffffffffffff7f
     |}]
 ;;

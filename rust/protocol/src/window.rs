@@ -28,6 +28,12 @@ impl Frame {
             && (0.5..=32.0).contains(&self.resize_hit_size)
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, BinProtWrite)]
+pub enum RetainedTreeProfile {
+    #[default]
+    Standard,
+    EditorWorkspace,
+}
 #[derive(Clone, Debug, PartialEq, BinProtWrite)]
 pub struct Config {
     pub title: String,

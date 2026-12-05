@@ -2168,15 +2168,21 @@ pub fn run(transport: Arc<Transport>) {
                         break;
                     };
                     let message = match message {
-                        Message::Open(correlation,id,title,width,height) => Message::OpenConfigured(correlation,id,gpuio_protocol::window::Config{title,width,height,focus:true,chrome:gpuio_protocol::window::Chrome::Standard,resizable:true,frame:Default::default()}),
+                        Message::Open(correlation,id,title,width,height) => Message::OpenWithProfile(
+                            correlation,id,gpuio_protocol::window::Config{title,width,height,focus:true,chrome:gpuio_protocol::window::Chrome::Standard,resizable:true,frame:Default::default()},
+                            gpuio_protocol::window::RetainedTreeProfile::Standard,
+                        ),
+                        Message::OpenConfigured(correlation,id,config) => Message::OpenWithProfile(
+                            correlation,id,config,gpuio_protocol::window::RetainedTreeProfile::Standard,
+                        ),
                         message=>message,
                     };
                     match message {
                         Message::Hello(version, caps) => {
                             failed(&transport, 0, session.borrow_mut().hello(version, caps))
                         }
-                        Message::Open(..)=>unreachable!("normalized above"),
-                        Message::OpenConfigured(correlation,id,config)=> {
+                        Message::Open(..) | Message::OpenConfigured(..)=>unreachable!("normalized above"),
+                        Message::OpenWithProfile(correlation,id,config,retained_tree_profile)=> {
                             let gpuio_protocol::window::Config {title,width,height,focus,chrome,resizable,frame}=config;
                             let validation = if transport
                                 .mailbox
@@ -2237,12 +2243,13 @@ pub fn run(transport: Arc<Transport>) {
                                     failed(
                                         &transport,
                                         correlation,
-                                        session.borrow_mut().open(
+                                        session.borrow_mut().open_with_profile(
                                             correlation,
                                             id,
                                             &title,
                                             width,
                                             height,
+                                            retained_tree_profile,
                                         ),
                                     );
                                     if focus {cx.update(|cx| cx.activate(true));}

@@ -189,7 +189,7 @@ let%expect_test "spinner operation and negotiated capability match Rust" =
   assert (
     String.equal
       (W.Message.encode (Hello (W.version, 288230376151711744L)) |> ok |> hex)
-      "000bfc0000000000000004");
+      "000cfc0000000000000004");
   print_endline "operation 65; spinner capability 58";
   [%expect {| operation 65; spinner capability 58 |}]
 ;;

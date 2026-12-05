@@ -34,8 +34,8 @@ module Desktop = Desktop_wire
 module Notification = Notification_wire
 module Grid_location = Grid_location_wire
 
-(* Epoch 11 adds styled editor completion. *)
-let version = 11L
+(* Epoch 12 adds the window retained-tree profile. *)
+let version = 12L
 let capabilities = 9223372036854775807L
 let max_message_bytes = 1_048_576
 
@@ -1009,6 +1009,8 @@ module Message = struct
     | Menu_command of
         int64 * Window_id.t * Node_id.t * Handler_id.t * Menu_command_wire.Command.t
     | Editor_document of int64 * Editor_document.Request.t
+    | Open_with_profile of
+        int64 * Window_id.t * Window.Config.t * Window.Retained_tree_profile.t
   [@@deriving bin_io, equal, sexp_of]
 
   let encode t =
@@ -1032,7 +1034,8 @@ module Message = struct
         Int64.(correlation <= 0L) || not (Editor_document.Request.valid request)
       | Window_command (correlation, _, command) ->
         Int64.(correlation <= 0L) || Result.is_error (Window.Command.validate command)
-      | Open_configured (correlation, _, config) ->
+      | Open_configured (correlation, _, config)
+      | Open_with_profile (correlation, _, config, _) ->
         Int64.(correlation <= 0L)
         || not
              (Window.valid_title config.title

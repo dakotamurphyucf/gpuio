@@ -121,8 +121,8 @@ fn appended_operation_reset_and_capability_match_independent_fixture() {
     );
     assert_eq!(decode(&bytes), Ok(message));
     for (mask, expected) in [
-        (CAP_CONTROL_APPEARANCE, "000bfc0000000000000010"),
-        (CAPABILITIES, "000bfcffffffffffffff7f"),
+        (CAP_CONTROL_APPEARANCE, "000cfc0000000000000010"),
+        (CAPABILITIES, "000cfcffffffffffffff7f"),
     ] {
         let mut bytes = vec![];
         Message::Hello(VERSION, mask)

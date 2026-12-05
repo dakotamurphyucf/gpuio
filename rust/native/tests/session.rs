@@ -112,6 +112,120 @@ fn negotiation_closed_generations_and_render_requests() {
     assert_eq!(session.shutdown(), vec![Event::Stopped]);
     assert_eq!(session.hello(VERSION, 0), Err(ErrorCode::Closed));
 }
+fn editor_node(slot: i64) -> NodeId {
+    NodeId::from_parts(slot, 1).unwrap()
+}
+
+fn editor_operations(slot: i64) -> [Op; 2] {
+    let id = editor_node(slot);
+    let (kind, max_rows) = match slot {
+        1..=6 => (Kind::SourceEditor, 1),
+        7 => (Kind::Input, 1),
+        _ => (Kind::Textarea, 8),
+    };
+    [
+        Op::Create(
+            id,
+            kind,
+            String::new(),
+            Some(HandlerId::from_parts(slot, 1).unwrap()),
+        ),
+        Op::SetEditor(
+            id,
+            EditorConfig {
+                label: "Editor".into(),
+                placeholder: String::new(),
+                read_only: false,
+                disabled: false,
+                submit_on_enter: false,
+                auto_focus: false,
+                min_rows: 1,
+                max_rows,
+            },
+        ),
+    ]
+}
+
+fn editor_tree(window: WindowId, editor_count: i64) -> Transaction {
+    let root = editor_node(0);
+    let mut operations = vec![Op::Create(root, Kind::Container, String::new(), None)];
+    operations.extend((1..=editor_count).flat_map(editor_operations));
+    operations.extend([
+        Op::Splice(root, 0, 0, (1..=editor_count).map(editor_node).collect()),
+        Op::SetRoot(Some(root)),
+    ]);
+    Transaction {
+        window,
+        base: 0,
+        revision: 1,
+        operations,
+    }
+}
+
+#[test]
+fn retained_tree_profiles_bound_transaction_peak_and_share_the_session_limit() {
+    use gpuio_protocol::window::RetainedTreeProfile::EditorWorkspace;
+    let mut session = Session::default();
+    session.hello(VERSION, CAPABILITIES).unwrap();
+    for slot in 0..3 {
+        let id = WindowId::from_parts(slot, 1).unwrap();
+        session
+            .open_with_profile(1, id, "workspace", 640., 400., EditorWorkspace)
+            .unwrap();
+        // The eight-editor tree fits even with another field retained.
+        session.apply(&editor_tree(id, 9)).unwrap();
+    }
+
+    let before = session.retained_bytes();
+    let root = editor_node(0);
+    let mut replace = Transaction {
+        window: window(1),
+        base: 1,
+        revision: 2,
+        operations: editor_operations(10)
+            .into_iter()
+            .chain([
+                Op::Splice(root, 8, 1, vec![]),
+                Op::Remove(editor_node(9)),
+                Op::Splice(root, 8, 0, vec![editor_node(10)]),
+            ])
+            .collect(),
+    };
+    // Adding the replacement first exceeds the profile even though the final
+    // tree has nine editors and the shared session still has room.
+    assert_eq!(session.apply(&replace), Err(ErrorCode::LimitExceeded));
+    assert_eq!(session.retained_bytes(), before);
+    let tree = session.tree(window(1)).unwrap();
+    assert_eq!(tree.revision(), 1);
+    assert!(tree.get(editor_node(9)).is_some() && tree.get(editor_node(10)).is_none());
+    replace.operations[..4].rotate_left(2);
+    session.apply(&replace).unwrap();
+
+    // The fourth window has its own 80 MiB limit. An eight-editor scene would
+    // fit that window on its own, but the three other trees also count.
+    let fourth = WindowId::from_parts(3, 1).unwrap();
+    session
+        .open_with_profile(1, fourth, "fourth", 640., 400., EditorWorkspace)
+        .unwrap();
+    let candidate = editor_tree(fourth, 8);
+    assert_eq!(session.apply(&candidate), Err(ErrorCode::LimitExceeded));
+    assert_eq!(session.retained_bytes(), before);
+    assert_eq!(session.tree(fourth).unwrap().revision(), 0);
+    session.close(window(1)).unwrap();
+    session.apply(&candidate).unwrap();
+
+    // Reusing a slot with a normal open does not inherit the old profile.
+    session.open(1, window(2), "standard", 640., 400.).unwrap();
+    let before = session.retained_bytes();
+    assert_eq!(
+        session.apply(&editor_tree(window(2), 8)),
+        Err(ErrorCode::LimitExceeded)
+    );
+    assert_eq!(session.retained_bytes(), before);
+    assert_eq!(session.tree(window(2)).unwrap().revision(), 0);
+    session.apply(&editor_tree(window(2), 7)).unwrap();
+}
+
 #[test]
 fn submissions_reserve_responses_and_ack_drain_releases_window() {
     let mut mailbox = Mailbox::default();

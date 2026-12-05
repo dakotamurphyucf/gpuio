@@ -604,6 +604,26 @@ impl Session {
         width: f64,
         height: f64,
     ) -> Result<Event, ErrorCode> {
+        self.open_with_profile(
+            correlation,
+            id,
+            title,
+            width,
+            height,
+            gpuio_protocol::window::RetainedTreeProfile::Standard,
+        )
+    }
+
+    /// Call only after the platform has successfully created the window.
+    pub fn open_with_profile(
+        &mut self,
+        correlation: i64,
+        id: WindowId,
+        title: &str,
+        width: f64,
+        height: f64,
+        retained_tree_profile: gpuio_protocol::window::RetainedTreeProfile,
+    ) -> Result<Event, ErrorCode> {
         self.validate_open(id, title, width, height)?;
         if id.slot() == self.slots.len() {
             self.slots.push(Slot::default());
@@ -611,7 +631,7 @@ impl Session {
         self.slots[id.slot()] = Slot {
             generation: id.generation(),
             window: Some(Window {
-                tree: Tree::new(id),
+                tree: Tree::new_with_profile(id, retained_tree_profile),
                 rendered: None,
                 requested_frame: None,
                 overloaded: false,
