@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -318,15 +319,25 @@ class PhysicalMemory(unittest.TestCase):
                     self.assertNotIn('physical_memory', samples[0])
 
     def test_owned_child_liveness_observation_does_not_reap(self):
-        with subprocess.Popen([sys.executable, '-c', 'input()'], stdin=subprocess.PIPE) as child:
+        with subprocess.Popen([sys.executable, '-c', 'input(); raise SystemExit(17)'],
+                              stdin=subprocess.PIPE) as child:
             require_live_child(child.pid)
             child.stdin.write(b'finish\n')
             child.stdin.close()
-            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+            deadline = time.monotonic() + 5
+            with self.assertRaisesRegex(RuntimeError, 'owned checkpoint process exited'):
+                while True:
+                    require_live_child(child.pid)
+                    if time.monotonic() >= deadline:
+                        self.fail('The released child never reported exit')
+                    time.sleep(0.005)
             with self.assertRaisesRegex(RuntimeError, 'owned checkpoint process exited'):
                 require_live_child(child.pid)
-            self.assertEqual(os.wait4(child.pid, 0)[0], child.pid)
-            child.returncode = 0
+            pid, status, usage = os.wait4(child.pid, 0)
+            child.returncode = os.waitstatus_to_exitcode(status)
+            self.assertEqual(pid, child.pid)
+            self.assertEqual(child.returncode, 17)
+            self.assertGreater(usage.ru_maxrss, 0)
 
 
 if __name__ == '__main__':

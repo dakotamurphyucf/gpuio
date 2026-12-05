@@ -3,12 +3,14 @@
 Keep this outside responsiveness measurements. These tools may suspend/sample
 the process. Their categories are OS accounting, not a complete Metal census.
 """
+from contextlib import closing
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
 import time
 
@@ -76,8 +78,21 @@ def command_timeout(limit, deadline):
 
 
 def require_live_child(pid):
-    status = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-    if status is not None:
+    # The collector still owns this unreaped child, so its PID cannot be reused.
+    if hasattr(os, 'waitid'):
+        exited = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    else:
+        # Darwin Python 3.12 exposes kqueue but not waitid. NOTE_EXIT also
+        # reports an already exited child without consuming wait4's result.
+        event = select.kevent(pid, filter=select.KQ_FILTER_PROC,
+                              flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                              fflags=select.KQ_NOTE_EXIT)
+        with closing(select.kqueue()) as queue:
+            try:
+                exited = bool(queue.control([event], 1, 0))
+            except ProcessLookupError:
+                exited = True
+    if exited:
         raise RuntimeError('The owned checkpoint process exited during memory inspection')
 
 
