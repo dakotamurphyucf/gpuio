@@ -213,6 +213,7 @@ fn retained_tree_profiles_bound_transaction_peak_and_share_the_session_limit() {
     assert_eq!(session.tree(fourth).unwrap().revision(), 0);
     session.close(window(1)).unwrap();
     session.apply(&candidate).unwrap();
+    session.close(fourth).unwrap();
 
     // Reusing a slot with a normal open does not inherit the old profile.
     session.open(1, window(2), "standard", 640., 400.).unwrap();

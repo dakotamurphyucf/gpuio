@@ -821,15 +821,7 @@ impl Tree {
     /// style-only edits do not traverse unrelated nodes. Structural validation
     /// walks the final tree iteratively, bounded by MAX_NODES and MAX_DEPTH.
     pub fn apply(&mut self, tx: &Transaction) -> Result<Applied, ErrorCode> {
-        self.apply_with_budget(tx, self.retained_limit())
-    }
-
-    fn retained_limit(&self) -> usize {
-        use gpuio_protocol::window::RetainedTreeProfile;
-        match self.retained_tree_profile {
-            RetainedTreeProfile::Standard => MAX_RETAINED_BYTES,
-            RetainedTreeProfile::EditorWorkspace => 80 * 1024 * 1024,
-        }
+        self.apply_with_budget(tx, self.retained_tree_profile.limit())
     }
 
     /// Payload budget excludes fixed-size slots, independently bounded by MAX_NODES.
@@ -881,7 +873,7 @@ impl Tree {
             canvas_count: self.canvas_count,
             chart_count: self.chart_count,
             retained_bytes: self.retained_bytes,
-            budget: budget.min(self.retained_limit()),
+            budget: budget.min(self.retained_tree_profile.limit()),
             structural: false,
             lists: Vec::new(),
             tables: Vec::new(),

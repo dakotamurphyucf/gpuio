@@ -34,6 +34,17 @@ pub enum RetainedTreeProfile {
     Standard,
     EditorWorkspace,
 }
+
+impl RetainedTreeProfile {
+    /// Per-window retained-tree admission limit in bytes. The shared session
+    /// budget can impose a lower effective limit at the time of admission.
+    pub const fn limit(self) -> usize {
+        match self {
+            Self::Standard => crate::v1::MAX_RETAINED_BYTES,
+            Self::EditorWorkspace => 80 * 1024 * 1024,
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, BinProtWrite)]
 pub struct Config {
     pub title: String,
