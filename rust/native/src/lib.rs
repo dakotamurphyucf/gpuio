@@ -465,6 +465,9 @@ mod control_paint;
 pub mod tab_appearance;
 
 #[cfg(all(test, feature = "native-image-tests"))]
+mod accessibility_hit_clip_test;
+
+#[cfg(all(test, feature = "native-image-tests"))]
 mod horizontal_list_test;
 
 #[cfg(all(test, feature = "native-image-tests"))]

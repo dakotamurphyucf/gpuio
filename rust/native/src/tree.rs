@@ -573,6 +573,7 @@ pub struct Tree {
     binding_owners: BTreeSet<NodeId>,
     list_query_owners: BTreeMap<NodeId, NodeId>,
     window: WindowId,
+    retained_tree_profile: gpuio_protocol::window::RetainedTreeProfile,
     revision: i64,
     root: Option<NodeId>,
     slots: Vec<Slot>,
@@ -601,9 +602,20 @@ pub enum ListAction {
 
 impl Tree {
     pub fn new(window: WindowId) -> Self {
+        Self::new_with_profile(
+            window,
+            gpuio_protocol::window::RetainedTreeProfile::Standard,
+        )
+    }
+
+    pub(crate) fn new_with_profile(
+        window: WindowId,
+        retained_tree_profile: gpuio_protocol::window::RetainedTreeProfile,
+    ) -> Self {
         Self {
             editor_documents: BTreeMap::new(),
             window,
+            retained_tree_profile,
             binding_owners: BTreeSet::new(),
             list_query_owners: BTreeMap::new(),
             revision: 0,
@@ -809,7 +821,7 @@ impl Tree {
     /// style-only edits do not traverse unrelated nodes. Structural validation
     /// walks the final tree iteratively, bounded by MAX_NODES and MAX_DEPTH.
     pub fn apply(&mut self, tx: &Transaction) -> Result<Applied, ErrorCode> {
-        self.apply_with_budget(tx, MAX_RETAINED_BYTES)
+        self.apply_with_budget(tx, self.retained_tree_profile.limit())
     }
 
     /// Payload budget excludes fixed-size slots, independently bounded by MAX_NODES.
@@ -861,7 +873,7 @@ impl Tree {
             canvas_count: self.canvas_count,
             chart_count: self.chart_count,
             retained_bytes: self.retained_bytes,
-            budget: budget.min(MAX_RETAINED_BYTES),
+            budget: budget.min(self.retained_tree_profile.limit()),
             structural: false,
             lists: Vec::new(),
             tables: Vec::new(),

@@ -1607,6 +1607,7 @@ let accepting_windows t =
 ;;
 
 let open_window_config t ?(theme = Gpuio.Theme.default) config component =
+  let retained_tree_profile = Native_window.Config.Expert.retained_tree_profile config in
   let config = Native_window.Config.Expert.to_wire config in
   let { Wire.Window.Config.title
       ; width
@@ -1682,7 +1683,12 @@ let open_window_config t ?(theme = Gpuio.Theme.default) config component =
       t.generations <- Map.set t.generations ~key:slot ~data:generation;
       t.windows <- Map.set t.windows ~key:slot ~data:window;
       let request = correlation t in
-      let message = Wire.Message.Open_configured (request, id, config) in
+      let message =
+        match retained_tree_profile with
+        | Standard -> Wire.Message.Open_configured (request, id, config)
+        | Editor_workspace ->
+          Wire.Message.Open_with_profile (request, id, config, retained_tree_profile)
+      in
       t.opens <- Map.set t.opens ~key:request ~data:message;
       queue t message;
       Ok window)
@@ -1695,6 +1701,7 @@ let open_window
       ?(chrome = Native_window.Chrome.Standard)
       ?(resizable = true)
       ?frame
+      ?retained_tree_profile
       ~title
       ~width
       ~height
@@ -1706,6 +1713,7 @@ let open_window
        ~chrome
        ~resizable
        ?frame
+       ?retained_tree_profile
        ~title
        ~width
        ~height
@@ -3194,6 +3202,52 @@ let%test_module "pending picker command lifecycle" =
         assert (Queue.is_empty app.commands && not app.stopping));
       print_endline "Busy retries; Malformed fails; success dequeues";
       [%expect {| Busy retries; Malformed fails; success dequeues |}]
+    ;;
+
+    let%expect_test "configured window profiles apply at open and reopen" =
+      with_runtime (fun _ app ->
+        let title = "Workspace" in
+        let component _ _ = Bonsai.Cont.return (Gpuio.View.text title) in
+        let queued_open () = Map.find_exn app.opens app.correlation in
+        let standard = open_window app ~title ~width:400. ~height:300. component |> ok in
+        (match queued_open () with
+         | Open_configured (_, id, _) -> assert (Window_id.equal id standard.id)
+         | _ -> assert false);
+        let workspace =
+          open_window
+            app
+            ~title
+            ~width:400.
+            ~height:300.
+            ~retained_tree_profile:Editor_workspace
+            component
+          |> ok
+        in
+        (match queued_open () with
+         | Open_with_profile (_, id, _, Editor_workspace) ->
+           assert (Window_id.equal id workspace.id)
+         | _ -> assert false);
+        let config =
+          Native_window.Config.create
+            ~title
+            ~width:400.
+            ~height:300.
+            ~retained_tree_profile:Editor_workspace
+            ()
+          |> ok
+        in
+        on_reopen app (fun () ->
+          E.of_thunk (fun () -> ignore (open_window_config app config component |> ok)));
+        process app Reopen_requested;
+        List.iter (Inbox.take_turn app.inbox) ~f:(fun job -> job ());
+        match queued_open () with
+        | Open_with_profile (_, id, _, Editor_workspace) ->
+          assert (not (Window_id.equal id standard.id || Window_id.equal id workspace.id))
+        | _ -> assert false);
+      print_endline
+        "default open and explicit workspace opens use their own wire requests";
+      [%expect
+        {| default open and explicit workspace opens use their own wire requests |}]
     ;;
 
     let%expect_test "window observations can precede command readiness" =

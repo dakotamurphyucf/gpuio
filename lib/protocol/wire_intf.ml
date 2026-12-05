@@ -983,6 +983,8 @@ module type S = sig
       | Menu_command of
           int64 * Window_id.t * Node_id.t * Handler_id.t * Menu_command_wire.Command.t
       | Editor_document of int64 * Editor_document.Request.t
+      | Open_with_profile of
+          int64 * Window_id.t * Window.Config.t * Window.Retained_tree_profile.t
     [@@deriving bin_io, equal, sexp_of]
 
     (** Bounded outgoing encoding. Native decoding additionally validates all

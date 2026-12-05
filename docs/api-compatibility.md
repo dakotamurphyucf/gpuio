@@ -25,9 +25,11 @@ native archive from another, even when both report the same protocol epoch.
 The [bridge](design/bridge-v1.md#exact-version-boundary) uses encoding family v1
 and requires both runtimes to negotiate the exact current epoch. Epoch 10
 added retained row action strips and opt-in editor-strip completion placement.
-Epoch 11 adds opt-in completion appearance. The existing `Completion.present`
-signature and its caret placement remain available. The legacy capability mask
-stays full. Pair OCaml and native builds from the same revision.
+Epoch 11 added opt-in completion appearance. The existing `Completion.present`
+signature and its caret placement remain available. Epoch 12 adds an opt-in
+editor workspace profile at window creation. Existing window messages keep
+their encodings and open standard windows. The legacy capability mask stays
+full. Pair OCaml and native builds from the same revision.
 Library releases and application persistence use separate version boundaries.
 
 Native component/profile packages use explicit names, versions and schema
@@ -77,6 +79,13 @@ requests. Those numbers are admission limits, not performance promises. Large
 read-only documents use the document source/virtual reader path; a full editable
 code editor/LSP is deferred. See [editing](design/native-editor.md),
 [documents](design/documents.md) and the [family ledger](catalog/README.md).
+
+A standard window has a 64 MiB retained-tree budget. Select the 80 MiB
+`Editor_workspace` profile when a window keeps several source tabs, a console
+and a secondary editor mounted. The 256 MiB session limit covers all window
+trees and retained editor documents. Each operation must fit both limits.
+An over-budget update leaves the previous tree and revision in place.
+See [retained editor documents](design/editor-documents.md#bounds).
 
 Managed lists virtualize active views and native caches, not all application-owned
 history or metadata. Use paging for unbounded records. Static native extensions

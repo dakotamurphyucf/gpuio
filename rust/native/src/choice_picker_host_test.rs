@@ -1378,7 +1378,33 @@ fn picker_clear_has_keyboard_focus_and_retains_controlled_selection_until_commit
 
 #[test]
 fn grouped_picker_accessibility_keeps_visible_options_under_stable_named_groups() {
-    use gpui::accesskit::{NodeId as AxId, Role, TreeUpdate};
+    use accesskit_consumer::{FilterResult, Node as ConsumerNode, Tree, common_filter};
+    use gpui::accesskit::{NodeId as AxId, Role, TreeId, TreeUpdate};
+
+    fn consumer_node(tree: &Tree, id: AxId) -> ConsumerNode<'_> {
+        tree.state()
+            .node_by_tree_local_id(id, TreeId::ROOT)
+            .unwrap()
+    }
+
+    fn platform_children(node: ConsumerNode<'_>) -> Vec<accesskit_consumer::NodeId> {
+        node.filtered_children(common_filter)
+            .map(|child| child.id())
+            .collect()
+    }
+
+    fn without_clip_scope(node: &ConsumerNode<'_>) -> FilterResult {
+        if node.role() == Role::GenericContainer
+            && node.clips_children()
+            && node.data().label().is_none()
+            && !node.is_hidden()
+        {
+            FilterResult::ExcludeNode
+        } else {
+            FilterResult::Include
+        }
+    }
+
     fn labeled(tree: &TreeUpdate, label: &str, role: Role) -> AxId {
         let matches: Vec<_> = tree
             .nodes
@@ -1479,42 +1505,60 @@ fn grouped_picker_accessibility_keeps_visible_options_under_stable_named_groups(
         valid(&tree);
         let group = labeled(&tree, "Tools", Role::Group);
         assert_eq!(*group_id.get_or_insert(group), group);
-        let node = |id| &tree.nodes.iter().find(|(key, _)| *key == id).unwrap().1;
         let list = labeled(&tree, "Pick", Role::ListBox);
-        assert_eq!(node(list).children(), &[group]);
-        let options: Vec<_> = node(group)
-            .children()
-            .iter()
-            .filter(|id| node(**id).role() == Role::ListBoxOption)
-            .collect();
+        let first = (offset == 0).then(|| labeled(&tree, "Tool 0", Role::ListBoxOption));
+        let consumer = Tree::new(tree, true);
+        let group = consumer_node(&consumer, group);
+        let list = consumer_node(&consumer, list);
+        assert_eq!(platform_children(list), [group.id()]);
+        assert_eq!(
+            group.filtered_parent(&common_filter).unwrap().id(),
+            list.id()
+        );
+        let options: Vec<_> = group.filtered_children(common_filter).collect();
         assert!(!options.is_empty() && options.len() < 20);
-        for option in options {
-            assert_eq!(node(*option).size_of_set(), Some(100));
-            assert_eq!(node(*option).description(), None);
+        assert!(options.windows(2).all(|pair| {
+            pair[0].data().position_in_set().unwrap() < pair[1].data().position_in_set().unwrap()
+        }));
+        for option in &options {
+            assert_eq!(option.role(), Role::ListBoxOption);
             assert_eq!(
-                node(*option).supports_action(gpui::accesskit::Action::Click),
-                !node(*option).is_disabled()
+                option.filtered_parent(&common_filter).unwrap().id(),
+                group.id()
+            );
+            assert_eq!(option.data().size_of_set(), Some(100));
+            assert_eq!(option.data().description(), None);
+            assert_eq!(
+                option
+                    .data()
+                    .supports_action(gpui::accesskit::Action::Click),
+                !option.is_disabled()
             );
         }
-        if offset == 0 {
-            let first = labeled(&tree, "Tool 0", Role::ListBoxOption);
+        // Headers are hidden from the platform, but the mounted header must
+        // still be present in the producer tree. Strip only transport clips.
+        let producer_children: Vec<_> = group.filtered_children(without_clip_scope).collect();
+        assert_eq!(
+            producer_children
+                .iter()
+                .filter(|node| node.is_hidden())
+                .count(),
+            usize::from(offset == 0),
+            "decorative header is mounted only at the initial scroll position"
+        );
+        assert_eq!(
+            producer_children
+                .iter()
+                .filter(|node| !node.is_hidden())
+                .map(|node| node.id())
+                .collect::<Vec<_>>(),
+            options.iter().map(ConsumerNode::id).collect::<Vec<_>>()
+        );
+        if let Some(first) = first {
             assert_eq!(*first_option.get_or_insert(first), first);
-            assert_eq!(node(first).position_in_set(), Some(1));
-            assert!(
-                node(group)
-                    .children()
-                    .iter()
-                    .any(|id| node(*id).is_hidden()),
-                "decorative header"
-            );
-        } else {
-            assert!(
-                node(group)
-                    .children()
-                    .iter()
-                    .all(|id| node(*id).role() == Role::ListBoxOption),
-                "header is unmounted"
-            );
+            let first = consumer_node(&consumer, first);
+            assert_eq!(options[0].id(), first.id());
+            assert_eq!(first.data().position_in_set(), Some(1));
         }
     }
     // A replacement preserves surviving item identity and updates logical membership.
@@ -1585,14 +1629,16 @@ fn grouped_picker_accessibility_keeps_visible_options_under_stable_named_groups(
     let tree = cx.a11y_tree().unwrap();
     valid(&tree);
     let list = labeled(&tree, "Pick", Role::ListBox);
-    let children = &tree.nodes.iter().find(|(id, _)| *id == list).unwrap().1;
+    let named_groups = [
+        group_id.unwrap(),
+        labeled(&tree, "Another", Role::Group),
+        labeled(&tree, "Empty", Role::Group),
+    ];
+    let consumer = Tree::new(tree, true);
+    let list = consumer_node(&consumer, list);
     assert_eq!(
-        children.children(),
-        &[
-            group_id.unwrap(),
-            labeled(&tree, "Another", Role::Group),
-            labeled(&tree, "Empty", Role::Group)
-        ]
+        platform_children(list),
+        named_groups.map(|id| consumer_node(&consumer, id).id())
     );
     // Switching collection kinds retires the synthetic groups, keeping flat options direct.
     p.config.options = Collection::Flat(vec![Item {
@@ -1623,14 +1669,13 @@ fn grouped_picker_accessibility_keeps_visible_options_under_stable_named_groups(
     let list = labeled(&tree, "Pick", Role::ListBox);
     let item = labeled(&tree, "Tool 0", Role::ListBoxOption);
     assert_eq!(Some(item), first_option);
+    let consumer = Tree::new(tree, true);
+    let list = consumer_node(&consumer, list);
+    let item = consumer_node(&consumer, item);
+    assert_eq!(platform_children(list), [item.id()]);
     assert_eq!(
-        tree.nodes
-            .iter()
-            .find(|(id, _)| *id == list)
-            .unwrap()
-            .1
-            .children(),
-        &[item]
+        item.filtered_parent(&common_filter).unwrap().id(),
+        list.id()
     );
     cx.simulate_a11y_active(false);
     cx.run_until_parked();

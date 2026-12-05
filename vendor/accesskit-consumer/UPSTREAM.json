@@ -17,7 +17,8 @@
     "src/tree.rs": "11bd99118f37469144807416d4430893de938b1533f36d067c04e36235367f9a"
   },
   "patches": [
-    "text-scopes.patch"
+    "text-scopes.patch",
+    "point-hit-clips.patch"
   ],
   "license_files_sha256": {
     "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",

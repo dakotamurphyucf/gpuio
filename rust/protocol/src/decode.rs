@@ -542,6 +542,31 @@ impl Decoder<'_> {
         Target::new(label, formats, self.boolean()?).map_err(|_| DecodeError::Malformed)
     }
 
+    fn window_config(&mut self) -> Result<crate::window::Config, DecodeError> {
+        use crate::window::{Chrome, Config, Frame};
+        let config = Config {
+            title: self.text()?,
+            width: self.float()?,
+            height: self.float()?,
+            focus: self.boolean()?,
+            chrome: match self.tag()? {
+                0 => Chrome::Standard,
+                1 => Chrome::Hidden,
+                2 => Chrome::Custom,
+                _ => return Err(DecodeError::Malformed),
+            },
+            resizable: self.boolean()?,
+            frame: Frame {
+                shadow_size: self.float()?,
+                resize_hit_size: self.float()?,
+            },
+        };
+        if !config.is_valid() {
+            return Err(DecodeError::Malformed);
+        }
+        Ok(config)
+    }
+
     fn window(&mut self) -> Result<WindowId, DecodeError> {
         WindowId::from_parts(self.int()?, self.int()?).ok_or(DecodeError::Malformed)
     }
@@ -1840,6 +1865,21 @@ pub fn decode(bytes: &[u8]) -> Result<Message, DecodeError> {
     }
     let d = &mut Decoder(Cursor::new(bytes));
     let value = match d.tag()? {
+        25 => {
+            use crate::window::RetainedTreeProfile;
+            let correlation = d.int()?;
+            let id = d.window()?;
+            let config = d.window_config()?;
+            let profile = match d.tag()? {
+                0 => RetainedTreeProfile::Standard,
+                1 => RetainedTreeProfile::EditorWorkspace,
+                _ => return Err(DecodeError::Malformed),
+            };
+            if correlation <= 0 {
+                return Err(DecodeError::Malformed);
+            }
+            Message::OpenWithProfile(correlation, id, config, profile)
+        }
         24 => {
             let correlation = d.int()?;
             if correlation <= 0 {
@@ -1973,24 +2013,8 @@ pub fn decode(bytes: &[u8]) -> Result<Message, DecodeError> {
         12 => {
             let correlation = d.int()?;
             let id = d.window()?;
-            let config = crate::window::Config {
-                title: d.text()?,
-                width: d.float()?,
-                height: d.float()?,
-                focus: d.boolean()?,
-                chrome: match d.tag()? {
-                    0 => crate::window::Chrome::Standard,
-                    1 => crate::window::Chrome::Hidden,
-                    2 => crate::window::Chrome::Custom,
-                    _ => return Err(DecodeError::Malformed),
-                },
-                resizable: d.boolean()?,
-                frame: crate::window::Frame {
-                    shadow_size: d.float()?,
-                    resize_hit_size: d.float()?,
-                },
-            };
-            if correlation <= 0 || !config.is_valid() {
+            let config = d.window_config()?;
+            if correlation <= 0 {
                 return Err(DecodeError::Malformed);
             }
             Message::OpenConfigured(correlation, id, config)

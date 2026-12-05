@@ -515,10 +515,10 @@ fn capability_bit_and_current_mask_have_independent_bytes() {
     assert_eq!(CAP_COMMAND_BINDINGS, 1_i64 << 52);
     assert_eq!(
         bytes(&Message::Hello(VERSION, CAP_COMMAND_BINDINGS)),
-        fixture("000bfc0000000000001000")
+        fixture("000cfc0000000000001000")
     );
     assert_eq!(
         bytes(&Message::Hello(VERSION, CAPABILITIES)),
-        fixture("000bfcffffffffffffff7f")
+        fixture("000cfcffffffffffffff7f")
     );
 }

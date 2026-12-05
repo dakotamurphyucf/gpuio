@@ -9,8 +9,8 @@ pub use crate::toast::*;
 use crate::{HandlerId, NodeId, WindowId};
 use binprot::macros::BinProtWrite;
 
-// Exact epoch 11 adds styled editor completion.
-pub const VERSION: i64 = 11;
+// Exact epoch 12 adds the window retained-tree profile.
+pub const VERSION: i64 = 12;
 pub const CAP_TREE: i64 = 1;
 pub const CAP_NATIVE_STYLES: i64 = 2;
 pub const CAP_FRAME_EVENTS: i64 = 4;
@@ -154,6 +154,7 @@ pub const MAX_STYLE_FIELDS: usize = 128;
 pub const MAX_NODES: usize = 100_000;
 pub const MAX_DEPTH: usize = 128;
 pub const MAX_WINDOWS: usize = 32;
+/// Retained-tree budget for a window using the Standard profile.
 pub const MAX_RETAINED_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_SESSION_BYTES: usize = 256 * 1024 * 1024;
 
@@ -902,6 +903,12 @@ pub enum Message {
         crate::menu_command::Command,
     ),
     EditorDocument(i64, crate::editor_document::Request),
+    OpenWithProfile(
+        i64,
+        WindowId,
+        crate::window::Config,
+        crate::window::RetainedTreeProfile,
+    ),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BinProtWrite)]

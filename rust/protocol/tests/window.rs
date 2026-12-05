@@ -40,22 +40,40 @@ fn window_messages_match_ocaml_fixtures() {
     ] {
         assert_eq!(hex(&Message::WindowCommand(7, id, command)), expected);
     }
+    let config = Config {
+        title: "x".into(),
+        width: 640.,
+        height: 400.,
+        focus: false,
+        chrome: Chrome::Hidden,
+        resizable: false,
+        frame: Frame::default(),
+    };
     assert_eq!(
-        hex(&Message::OpenConfigured(
-            7,
-            id,
-            Config {
-                title: "x".into(),
-                width: 640.,
-                height: 400.,
-                focus: false,
-                chrome: Chrome::Hidden,
-                resizable: false,
-                frame: Frame::default(),
-            }
-        )),
+        hex(&Message::Open(7, id, "x".into(), 640., 400.)),
+        "01070001017800000000000084400000000000007940"
+    );
+    assert_eq!(
+        hex(&Message::OpenConfigured(7, id, config.clone())),
         "0c07000101780000000000008440000000000000794000010000000000000034400000000000001040"
     );
+    for (profile, suffix) in [
+        (RetainedTreeProfile::Standard, "00"),
+        (RetainedTreeProfile::EditorWorkspace, "01"),
+    ] {
+        let message = Message::OpenWithProfile(7, id, config.clone(), profile);
+        assert_eq!(
+            hex(&message),
+            format!(
+                "1907000101780000000000008440000000000000794000010000000000000034400000000000001040{suffix}"
+            )
+        );
+        let mut encoded = Vec::new();
+        message.binprot_write(&mut encoded).unwrap();
+        assert!(decode(&encoded[..encoded.len() - 1]).is_err());
+        *encoded.last_mut().unwrap() = 2;
+        assert!(decode(&encoded).is_err());
+    }
     let mut bytes = Vec::new();
     vec![
         Event::CloseRequested(id),

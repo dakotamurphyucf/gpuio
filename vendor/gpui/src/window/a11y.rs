@@ -103,6 +103,7 @@ use crate::*;
 pub(crate) mod cache;
 pub(crate) mod debug;
 mod document_selection;
+mod hit_clip;
 
 use crate::{App, Bounds, FocusId, Pixels, SharedString, Window};
 use accesskit::{Action, NodeId, TreeUpdate};
@@ -125,8 +126,14 @@ pub(crate) type A11yActionListener =
 // sibling subtrees are never cloned; retry restores the open ancestor stack.
 enum PrepaintMutation {
     Focus(NodeId, Option<FocusId>),
-    Bounds(NodeId, Option<Bounds<Pixels>>),
+    Bounds(NodeId, Option<NodeGeometry>),
 }
+#[derive(Clone, Copy)]
+struct NodeGeometry {
+    bounds: Bounds<Pixels>,
+    hit_clip: Option<accesskit::Rect>,
+}
+
 pub(crate) struct PrepaintCheckpoint {
     nodes_len: usize,
     ids_stack: SmallVec<[NodeId; 16]>,
@@ -172,7 +179,7 @@ pub(crate) struct A11y {
     prepaint_depth: usize,
     prepaint_mutations: Vec<PrepaintMutation>,
     pub(crate) focus_ids: FxHashMap<NodeId, FocusId>,
-    pub(crate) node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
+    node_bounds: FxHashMap<NodeId, NodeGeometry>,
     pub(crate) action_listeners: cache::Listeners,
     cache: cache::Cache,
     pub(crate) blocked_actions: FxHashSet<NodeId>,
@@ -265,8 +272,21 @@ impl A11y {
         }
     }
 
-    pub(crate) fn set_bounds(&mut self, node_id: NodeId, bounds: Bounds<Pixels>) {
-        let previous = self.node_bounds.insert(node_id, bounds);
+    pub(crate) fn layout_bounds(&self, node_id: NodeId) -> Option<Bounds<Pixels>> {
+        self.node_bounds
+            .get(&node_id)
+            .map(|geometry| geometry.bounds)
+    }
+
+    pub(crate) fn set_bounds(
+        &mut self,
+        node_id: NodeId,
+        bounds: Bounds<Pixels>,
+        hit_clip: Option<accesskit::Rect>,
+    ) {
+        let previous = self
+            .node_bounds
+            .insert(node_id, NodeGeometry { bounds, hit_clip });
         if self.prepaint_depth > 0 {
             self.prepaint_mutations
                 .push(PrepaintMutation::Bounds(node_id, previous));
@@ -453,6 +473,7 @@ impl A11y {
         self.document_selection_scopes =
             document_selection::publish(&mut update, &self.document_selections);
         self.remove_hidden_actions(&mut update);
+        hit_clip::wrap_clipped_nodes(&mut update, &self.node_bounds, &self.nodes.seen_ids);
         self.debug.capture(
             &update,
             self.nodes.focus,
@@ -1630,6 +1651,7 @@ mod tests {
             a11y.nodes.pop();
         }
     }
+
     #[test]
     fn explicit_active_descendant_runs_through_real_element_prepaint_without_moving_focus() {
         use crate::{

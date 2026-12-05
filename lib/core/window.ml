@@ -118,14 +118,20 @@ module Document = struct
   end
 end
 
+module Retained_tree_profile = Wire.Retained_tree_profile
+
 module Config = struct
-  type t = Wire.Config.t
+  type t =
+    { wire : Wire.Config.t
+    ; retained_tree_profile : Retained_tree_profile.t
+    }
 
   let create
         ?(focus = true)
         ?(chrome = Chrome.Standard)
         ?(resizable = true)
         ?(frame = Window_frame.default)
+        ?(retained_tree_profile = Retained_tree_profile.Standard)
         ~title
         ~width
         ~height
@@ -134,19 +140,23 @@ module Config = struct
     if Wire.valid_title title && Wire.valid_size width height
     then
       Ok
-        { Wire.Config.title
-        ; width
-        ; height
-        ; focus
-        ; chrome
-        ; resizable
-        ; frame = Window_frame.Expert.to_wire frame
+        { wire =
+            { title
+            ; width
+            ; height
+            ; focus
+            ; chrome
+            ; resizable
+            ; frame = Window_frame.Expert.to_wire frame
+            }
+        ; retained_tree_profile
         }
     else Or_error.error_string "invalid window title or logical size"
   ;;
 
   module Expert = struct
-    let to_wire t = t
+    let to_wire t = t.wire
+    let retained_tree_profile t = t.retained_tree_profile
   end
 end
 

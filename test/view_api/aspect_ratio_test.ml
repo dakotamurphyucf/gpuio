@@ -61,7 +61,7 @@ let%expect_test "aspect ratio capability matches the native host" =
     print_endline "");
   [%expect
     {|
-    000bfc0000000000000400
-    000bfcffffffffffffff7f
+    000cfc0000000000000400
+    000cfcffffffffffffff7f
     |}]
 ;;

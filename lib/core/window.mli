@@ -104,6 +104,13 @@ module Document : sig
   end
 end
 
+(** Accounting policy for a window's retained tree. [Standard] allows 64 MiB.
+    [Editor_workspace] allows 80 MiB for workspaces that retain several native
+    editors while opening secondary inputs. The session still shares a 256 MiB
+    limit across all window trees and retained editor documents. This policy is
+    selected at window creation and lasts until the window closes. *)
+module Retained_tree_profile = Gpuio_protocol.Window_wire.Retained_tree_profile
+
 module Config : sig
   type t
 
@@ -112,6 +119,7 @@ module Config : sig
     -> ?chrome:Chrome.t
     -> ?resizable:bool
     -> ?frame:Window_frame.t
+    -> ?retained_tree_profile:Retained_tree_profile.t
     -> title:string
     -> width:float
     -> height:float
@@ -120,6 +128,7 @@ module Config : sig
 
   module Expert : sig
     val to_wire : t -> Gpuio_protocol.Window_wire.Config.t
+    val retained_tree_profile : t -> Retained_tree_profile.t
   end
 end
 

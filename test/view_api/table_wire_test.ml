@@ -337,7 +337,7 @@ let%expect_test "managed tables require a distinct negotiated capability" =
   let bytes = Wire.Message.encode (Hello (Wire.version, capability)) |> Or_error.ok_exn in
   String.iter bytes ~f:(fun byte -> printf "%02x" (Char.to_int byte));
   print_endline "";
-  [%expect {| 000bfc0000000000010000 |}]
+  [%expect {| 000cfc0000000000010000 |}]
 ;;
 
 let%expect_test "paired table behavior extension preserves original schema encoding" =

@@ -72,7 +72,7 @@ let%expect_test "border styles have a distinct paired host capability" =
     print_endline "");
   [%expect
     {|
-    000bfc0000000000000200
-    000bfcffffffffffffff7f
+    000cfc0000000000000200
+    000cfcffffffffffffff7f
     |}]
 ;;

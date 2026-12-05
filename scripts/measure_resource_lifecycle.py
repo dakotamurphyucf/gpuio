@@ -15,6 +15,7 @@ import signal
 import subprocess
 import time
 
+from mac_process_memory import command_timeout, require_released_surfaces
 from measure_chart_stream import collect, command
 import resource_presentation
 from measure_list_history import ZERO_RESOURCES, fields, natural, sexp
@@ -131,11 +132,15 @@ def metal_records(output, *, warmups, measurements, smoke):
 
 
 class Checkpoints:
-    def __init__(self, log, samples, *, cycles, physical_memory=False, native_entities=False, warmups=3, metal_memory=False, presentation=False):
+    def __init__(self, log, samples, *, cycles, physical_memory=False,
+                 native_entities=False, warmups=3, metal_memory=False,
+                 presentation=False, timeout=math.inf):
         self.log, self.samples, self.cycles = log, samples, cycles
         self.physical_memory, self.native_entities = physical_memory, native_entities
         self.warmups = warmups
         self.offset, self.pending, self.started = 0, b'', time.monotonic()
+        self.deadline = self.started + timeout
+        self.vmmap_retried = False
         self.waiting = None
         self.audited = 0
         self.audit_complete = False
@@ -211,6 +216,14 @@ class Checkpoints:
                 self.waiting = cycle
             self.acknowledge(child)
 
+    def admit_vmmap_retry(self, summary):
+        if self.vmmap_retried:
+            return False
+        current = dict(self.samples[-1], physical_memory=summary)
+        require_released_surfaces([*self.samples[:-1], current])
+        self.vmmap_retried = True
+        return True
+
     def acknowledge(self, child):
         cycle = self.waiting
         if cycle is None or (self.native_entities and
@@ -223,7 +236,7 @@ class Checkpoints:
         # All requested records must arrive before inspecting the owned child
         # and permitting the next window. No callback is sent to a retired view.
         raw = subprocess.check_output(['ps', '-o', 'rss=', '-p', str(child.pid)],
-                                      text=True, timeout=2).strip()
+                                      text=True, timeout=command_timeout(2, self.deadline)).strip()
         rss = natural(raw) * 1024
         if rss == 0:
             raise ValueError('Missing resident-set measurement')
@@ -233,7 +246,9 @@ class Checkpoints:
         if self.physical_memory:
             from mac_process_memory import sample as sample_memory
             sample['physical_memory'] = sample_memory(
-                child.pid, self.log.parent / 'physical-memory' / f'cycle-{cycle:03}')
+                child.pid, self.log.parent / 'physical-memory' / f'cycle-{cycle:03}',
+                deadline=self.deadline, admit_retry=self.admit_vmmap_retry)
+        command_timeout(math.inf, self.deadline)
         child.stdin.write(f'continue {cycle}\n'.encode())
         child.stdin.flush()
         self.waiting = None
@@ -297,7 +312,8 @@ def main():
                 on_poll=Checkpoints(log, report['samples'], cycles=4 if args.smoke else 33,
                                     physical_memory=args.physical_memory,
                                     native_entities=args.native_entities, warmups=1 if args.smoke else 3,
-                                    metal_memory=args.metal_memory, presentation=args.presentation))
+                                    metal_memory=args.metal_memory, presentation=args.presentation,
+                                    timeout=args.timeout))
         report['workload'] = validate(log.read_text(), report['samples'], smoke=args.smoke, background=args.background)
         if args.native_entities:
             report['native_entity_audit'] = entity_records(log.read_text(), warmups=1 if args.smoke else 3,
@@ -319,7 +335,6 @@ def main():
                 final_baseline_growth_bytes=max(0, max(final)-final[0]),
                 scope='Closed-window settled OS footprint; no physical-footprint pass/fail threshold or complete GPU census')
         if args.check_closed_surfaces:
-            from mac_process_memory import require_released_surfaces
             require_released_surfaces(report['samples'])
             report['closed_surface_check'] = 'No IOSurface category with nonzero accounting in any closed checkpoint'
         if args.check_budgets and not report['workload']['qualification']:

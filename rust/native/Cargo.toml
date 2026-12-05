@@ -63,6 +63,7 @@ gpuio-wayland = { path = "../wayland", optional = true }
 accesskit_macos = "=0.26.3"
 
 [dev-dependencies]
+accesskit_consumer = "=0.38.0"
 serde_json = "1"
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io"] }
 async-io = "2"

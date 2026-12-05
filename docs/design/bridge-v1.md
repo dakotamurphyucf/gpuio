@@ -1,4 +1,4 @@
-# Production bridge implementation contract (encoding family v1, epoch 11)
+# Production bridge implementation contract (encoding family v1, epoch 12)
 
 Implementation contract for OCH-7. Hosted acceptance is recorded in Linear. This is separate from the private foundation smoke
 protocol. No released protocol compatibility is promised before the first API
@@ -7,9 +7,16 @@ OCaml/Rust definitions and an independent full-field fixture.
 
 ## Exact version boundary
 
-The current handshake requires **epoch 11** in both runtimes. Epochs 1–10 and unknown
+The current handshake requires **epoch 12** in both runtimes. Epochs 1–11 and unknown
 future epochs are rejected before tree operations. The legacy positive signed
 capability mask is full (bits 0–62).
+
+Epoch 12 appends message 25, `Open_with_profile`. It carries the existing
+configured window fields followed by a retained-tree profile byte.
+`Standard` is tag 0 at 64 MiB, and `Editor_workspace` is tag 1 at 80 MiB.
+The legacy `Open` and `Open_configured` encodings still open standard windows.
+The selected profile lasts for one window generation. The shared 256 MiB
+session limit still includes all retained window trees and editor documents.
 
 Epoch 11 appends Assistance operation 14, `Present_styled_completion`.
 It takes a placement, bounded completion appearance and the existing described
@@ -265,7 +272,8 @@ numbers. Container allocation is bounded by both the declared limit and the
 remaining input. Domain validation additionally checks sizes, colors, IDs,
 revisions and structural invariants. Public callers must not bypass validation
 with generated deserializers. Retained variable-size payloads are limited to
-64 MiB per window and 256 MiB per session. Text, styles and child arrays count
+64 MiB per standard window, 80 MiB per editor workspace window and 256 MiB per
+session. Text, styles and child arrays count
 against this budget; fixed slot metadata is separately bounded by slot/window
 counts. The staging overlay shares untouched payloads, and each operation checks
 its prospective payload budget before the batch can publish. Peak memory also
