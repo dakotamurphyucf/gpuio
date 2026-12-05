@@ -653,6 +653,11 @@ jobs:
       - name: Document worker measurements
         if: ${{ success() || (!cancelled() && steps.popup-chart.outcome == 'failure') }}
         run: ./scripts/gpuio exec cargo test --locked -p gpuio-native --lib document_jobs::tests::measurement_report -- --nocapture 2>&1 | tee .cache/ci/document-worker-measurements.log
+      - name: macOS renderer allocation and entity lifecycle smoke
+        if: runner.os == 'macOS' && !cancelled() && steps.native-ui-build.outcome == 'success' && steps.extension-consumer.outcome == 'success'
+        run: |
+          ./scripts/gpuio exec dune build examples/resource_audit/main.exe
+          python3 scripts/measure_resource_lifecycle.py --build-profile dev --native-entities --presentation --metal-memory --physical-memory --check-closed-surfaces --executable _build/default/examples/resource_audit/main.exe --smoke --output .cache/ci/metal-lifecycle --timeout 120
       - name: macOS public runtime checks
         if: runner.os == 'macOS' && !cancelled() && steps.native-ui-build.outcome == 'success' && steps.extension-consumer.outcome == 'success'
         run: |
@@ -905,11 +910,6 @@ jobs:
         run: |
           python3 -c 'import subprocess; subprocess.run(["./scripts/gpuio", "exec", "cargo", "test", "--locked", "-p", "gpuio-native", "--features", "native-tests", "--test", "native_window"], check=True, timeout=90)' 2>&1 | tee .cache/ci/macos-window-native.log
           python3 -c 'import subprocess; [subprocess.run(["_build/default/examples/window_lifecycle/main.exe"] + flags, check=True, timeout=90) for flags in [[], ["--last-window"]]]' 2>&1 | tee .cache/ci/macos-window-public.log
-      - name: macOS renderer allocation and entity lifecycle smoke
-        if: runner.os == 'macOS' && !cancelled() && steps.native-ui-build.outcome == 'success' && steps.extension-consumer.outcome == 'success'
-        run: |
-          ./scripts/gpuio exec dune build examples/resource_audit/main.exe
-          python3 scripts/measure_resource_lifecycle.py --build-profile dev --native-entities --presentation --metal-memory --physical-memory --check-closed-surfaces --executable _build/default/examples/resource_audit/main.exe --smoke --output .cache/ci/metal-lifecycle --timeout 120
       - name: macOS streaming documents
         if: runner.os == 'macOS' && !cancelled() && steps.native-ui-build.outcome == 'success' && steps.extension-consumer.outcome == 'success'
         run: |
