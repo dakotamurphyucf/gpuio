@@ -84,7 +84,7 @@ It also asserts `Asset.is_released`, `Canvas_resource.is_released` and absence o
 `Document.source`. It drops the model-held registrations by setting the Var to
 `None`, waits two seconds and checks `clean` again. It neither forces GC nor purges
 native caches. The emitted `checkpoint` pauses allocation until stdin contains
-exactly `continue N` for that cycle, within 20 seconds. The collector samples the
+exactly `continue N` for that cycle, within 35 seconds. The collector samples the
 waiting child's RSS before sending that acknowledgement. Native auditing, when
 selected, adds its own matching-record requirements in the collector.
 

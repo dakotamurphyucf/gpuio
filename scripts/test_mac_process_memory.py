@@ -222,8 +222,14 @@ class PhysicalMemory(unittest.TestCase):
             b"mapped_memory_resume_target: can't suspend failed  (ipc/mig) server died\n"
             b'vmmap[456]: task_stop_peeking failed. ((ipc/mig) server died)\n'
         )
+        warning = (
+            b"2026-12-05 03:52:40.745 vmmap[456:789] *** task_malloc_get_all_zones: "
+            b"can't get target task symbolicator\n"
+        )
         for outcome, error, attempts in (
             ('recovered', None, 3),
+            ('recovered_with_warning', None, 3),
+            ('wrong_warning_pid', subprocess.TimeoutExpired, 2),
             ('wrong_pid', ValueError, 2),
             ('missing_footprint', ValueError, 2),
             ('unknown_diagnostic', subprocess.TimeoutExpired, 2),
@@ -231,6 +237,8 @@ class PhysicalMemory(unittest.TestCase):
             ('exited_before', RuntimeError, 2),
             ('exited_after', RuntimeError, 3),
             ('retry_tainted', ValueError, 3),
+            ('wrong_retry_pid', ValueError, 3),
+            ('retry_timeout', subprocess.TimeoutExpired, 3),
             ('used_budget', subprocess.TimeoutExpired, 2),
         ):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp:
@@ -241,6 +249,13 @@ class PhysicalMemory(unittest.TestCase):
                 checkpoint.vmmap_retried = outcome == 'used_budget'
                 child = SimpleNamespace(pid=123, stdin=io.BytesIO())
                 vmmap_count = 0
+                preface = {
+                    'recovered_with_warning': warning * 3,
+                    'wrong_warning_pid': warning.replace(b'[456:', b'[457:'),
+                }.get(outcome, b'')
+                diagnostic_bytes = preface + diagnostic
+                if outcome == 'unknown_diagnostic':
+                    diagnostic_bytes += b'Unknown inspection error\n'
 
                 def run(args, *, stdout, stderr, timeout):
                     nonlocal vmmap_count
@@ -254,17 +269,18 @@ class PhysicalMemory(unittest.TestCase):
                         vmmap_count += 1
                         retry = vmmap_count == 2
                         self.assertEqual(timeout, 6 if retry else 12)
-                        pid = 124 if outcome == 'wrong_pid' else 123
+                        wrong_pid = (outcome == 'wrong_pid' or (retry and outcome == 'wrong_retry_pid'))
+                        pid = 124 if wrong_pid else 123
                         stdout.write(f'Process: owned [{pid}]\n'.encode())
                         if outcome != 'missing_footprint':
                             stdout.write(b'Physical footprint: 100K\n')
                         if not retry:
-                            stderr.write(diagnostic)
-                            if outcome == 'unknown_diagnostic':
-                                stderr.write(b'Unknown inspection error\n')
+                            stderr.write(diagnostic_bytes)
                             raise subprocess.TimeoutExpired(args, timeout)
                         if outcome == 'retry_tainted':
                             stderr.write(b'Unknown inspection error\n')
+                        if outcome == 'retry_timeout':
+                            raise subprocess.TimeoutExpired(args, timeout)
                     return SimpleNamespace(returncode=0)
 
                 liveness = {'exited_before': [RuntimeError('Child exited')],
@@ -282,15 +298,20 @@ class PhysicalMemory(unittest.TestCase):
                             checkpoint(child)
                     self.assertEqual(tools.call_count, attempts)
                 directory = log.parent / 'physical-memory/cycle-001'
-                self.assertTrue((directory / 'vmmap.stderr').read_bytes().startswith(diagnostic))
+                self.assertEqual((directory / 'vmmap.stderr').read_bytes(), diagnostic_bytes)
+                tools = json.loads((directory / 'tools.json').read_text())
+                self.assertTrue(tools[1]['timed_out'])
+                self.assertNotIn('timed_out', tools[0])
+                if outcome == 'retry_timeout':
+                    self.assertTrue(tools[2]['timed_out'])
                 if error is None:
                     self.assertEqual(child.stdin.getvalue(), b'continue 1\n')
                     accepted = samples[0]['physical_memory']['artifacts']
                     self.assertIn('footprint.json', accepted)
                     self.assertIn('vmmap-retry/vmmap.stdout', accepted)
                     self.assertNotIn('vmmap.stdout', accepted)
-                    tools = json.loads((directory / 'tools.json').read_text())
                     self.assertEqual([tool['returncode'] for tool in tools], [0, None, 0])
+                    self.assertNotIn('timed_out', tools[2])
                     self.assertTrue(checkpoint.vmmap_retried)
                 else:
                     self.assertEqual(child.stdin.getvalue(), b'')

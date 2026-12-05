@@ -92,18 +92,35 @@ def verify_vmmap(path, pid):
 
 
 def lost_map_diagnostic(path):
-    """Recognize the scoped Xcode 16.4 task-port failure seen by Foundation."""
+    """Recognize the exact task-port failure seen by Foundation on macOS 15."""
+    symbolicator_warning = re.compile(
+        rb'[0-9-]+ [0-9:.]+ vmmap\[(\d+):\d+\] \*\*\* '
+        rb"task_malloc_get_all_zones: can't get target task symbolicator\n"
+    )
     page_error = b'collectVMpageStatistics: error in mach_vm_page_range_query (ipc/send) invalid destination port\n'
     resume_error = b"mapped_memory_resume_target: can't suspend failed  (ipc/mig) server died\n"
     with path.open('rb') as stderr:
         line = stderr.readline()
+        warning_pid = None
+        # The runner sometimes emits up to three of these warnings before
+        # the task-port diagnostics. They alone never authorize recovery.
+        for _ in range(3):
+            warning = symbolicator_warning.fullmatch(line)
+            if warning is None:
+                break
+            if warning_pid is not None and warning_pid != warning[1]:
+                return False
+            warning_pid = warning[1]
+            line = stderr.readline()
         if line != page_error:
             return False
         while line == page_error:
             line = stderr.readline()
-        return (line == resume_error
-                and re.fullmatch(rb'vmmap\[\d+\]: task_stop_peeking failed\. \(\(ipc/mig\) server died\)\n',
-                                 stderr.readline()) is not None
+        if line != resume_error:
+            return False
+        stopped = re.fullmatch(rb'vmmap\[(\d+)\]: task_stop_peeking failed\. \(\(ipc/mig\) server died\)\n',
+                               stderr.readline())
+        return (stopped is not None and (warning_pid is None or stopped[1] == warning_pid)
                 and not stderr.read(1))
 
 
@@ -130,6 +147,9 @@ def sample(pid, directory, *, deadline=math.inf, admit_retry=None):
         with stdout_path.open('xb') as stdout, stderr_path.open('xb') as stderr:
             try:
                 completed = subprocess.run(args, stdout=stdout, stderr=stderr, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                result['timed_out'] = True
+                raise
             finally:
                 result['elapsed_seconds'] = time.monotonic() - tool_started
         result['returncode'] = completed.returncode

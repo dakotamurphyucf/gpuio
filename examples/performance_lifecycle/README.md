@@ -62,8 +62,9 @@ output are retained; incomplete observations cannot pass. The collector allows
 up to two seconds for RSS, six for footprint and twelve for vmmap. It permits
 one six-second vmmap retry per run after the recognized timed-out task-port
 diagnostic. The original footprint must pass the surface check and the same
-unreaped child must remain alive at the held checkpoint. Both attempts are
-retained. Only validated footprint and complete clean vmmap files qualify.
+unreaped child must remain alive at the held checkpoint. The collector retains
+both attempts with their elapsed time, time allowance and timeout status.
+Only the validated footprint and a complete, clean vmmap result qualify.
 The remaining workload time caps each command. The application waits up to 35
 seconds for the numbered checkpoint acknowledgement.
 No privilege escalation or machine-wide setting changes are performed.
