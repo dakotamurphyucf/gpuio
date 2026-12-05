@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the pinned AccessKit consumer and its exact text-scope adaptation."""
+"""Verify the pinned AccessKit consumer and its exact accessibility adaptations."""
 import argparse
 from pathlib import Path
 import tempfile

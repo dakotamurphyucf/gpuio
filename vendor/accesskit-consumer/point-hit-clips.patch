@@ -1,0 +1,103 @@
+diff --git a/src/node.rs b/src/node.rs
+index 10f71da4..0e003c2b 100644
+--- a/src/node.rs
++++ b/src/node.rs
+@@ -358,0 +359,9 @@ impl<'a> Node<'a> {
++                    // Clip point hits only. Offscreen descendants can still be
++                    // discovered by assistive clients and scrolled into view.
++                    if node.clips_children()
++                        && node
++                            .raw_bounds()
++                            .is_some_and(|clip| clip.is_empty() || !clip.contains(point))
++                    {
++                        continue;
++                    }
+@@ -1397,0 +1407,88 @@ mod tests {
++    #[test]
++    fn hit_testing_respects_nested_clips_without_hiding_the_row() {
++        use crate::common_filter;
++        use alloc::vec::Vec;
++
++        let root = NodeId(0);
++        let button = NodeId(1);
++        let outer = NodeId(2);
++        let inner = NodeId(3);
++        let row = NodeId(4);
++        let parent = |role, bounds, children: &[NodeId]| {
++            let mut node = Node::new(role);
++            node.set_bounds(bounds);
++            node.set_children(children.to_vec());
++            node
++        };
++        let clip = |bounds, transform, child| {
++            let mut node = parent(Role::GenericContainer, bounds, &[child]);
++            node.set_clips_children();
++            node.set_transform(transform);
++            node
++        };
++        let row_bounds = Rect::new(0., -12., 40., 54.);
++        let tree = crate::Tree::new(
++            TreeUpdate {
++                nodes: vec![
++                    (
++                        root,
++                        parent(
++                            Role::Window,
++                            Rect::new(0., 0., 200., 200.),
++                            &[button, outer],
++                        ),
++                    ),
++                    (
++                        button,
++                        parent(Role::Button, Rect::new(20., 12., 60., 26.), &[]),
++                    ),
++                    (
++                        outer,
++                        clip(
++                            Rect::new(10., 10., 100., 100.),
++                            Affine::translate(Vec2::new(10., 10.)),
++                            inner,
++                        ),
++                    ),
++                    (
++                        inner,
++                        clip(Rect::new(0., 8., 70., 25.), Affine::scale(2.), row),
++                    ),
++                    (row, parent(Role::Label, row_bounds, &[])),
++                ],
++                tree: Some(Tree::new(root)),
++                tree_id: TreeId::ROOT,
++                focus: root,
++            },
++            false,
++        );
++        let tree_root = tree.state().root();
++        for (x, y, expected) in [
++            (30., 16., button), // Outside the outer clip.
++            (30., 24., button), // Inside the outer clip, outside the inner clip.
++            (30., 36., row),    // The visible row still wins.
++            (102., 42., root),  // Transparent clips do not hit background.
++        ] {
++            assert_eq!(
++                tree_root
++                    .node_at_point(Point::new(x, y), &common_filter)
++                    .map(|node| node.id()),
++                Some(nid(expected)),
++                "point ({x}, {y})"
++            );
++        }
++        assert_eq!(
++            tree_root
++                .filtered_children(&common_filter)
++                .map(|node| node.id())
++                .collect::<Vec<_>>(),
++            vec![nid(button), nid(row)]
++        );
++        let row = tree.state().node_by_id(nid(row)).unwrap();
++        assert_eq!(row.raw_bounds(), Some(row_bounds));
++        assert_eq!(
++            row.filtered_parent(&common_filter).map(|node| node.id()),
++            Some(nid(root))
++        );
++    }
++

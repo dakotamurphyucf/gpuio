@@ -21,7 +21,7 @@ pub(crate) struct Cache {
     current_nodes: Vec<(NodeId, accesskit::Node)>,
     nodes: Vec<(NodeId, accesskit::Node)>,
     focus: FxHashMap<NodeId, FocusId>,
-    bounds: FxHashMap<NodeId, Bounds<Pixels>>,
+    bounds: FxHashMap<NodeId, super::NodeGeometry>,
     listeners: Listeners,
     action_order: Vec<(NodeId, usize)>,
     previous_action_order: Vec<(NodeId, usize)>,
@@ -147,8 +147,8 @@ impl A11y {
                     .push_child(id);
             }
             self.nodes.all_nodes.push((id, node));
-            if let Some(bounds) = self.cache.bounds.get(&id).copied() {
-                self.set_bounds(id, bounds);
+            if let Some(geometry) = self.cache.bounds.get(&id).copied() {
+                self.set_bounds(id, geometry.bounds, geometry.hit_clip);
             }
             if let Some(owner) = self.cache.focus.get(&id).copied() {
                 self.set_focusable(id, owner);

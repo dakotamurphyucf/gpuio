@@ -369,15 +369,28 @@ impl<E: Element> Drawable<E> {
                             let node_id = global_id.accesskit_node_id();
                             let mut node = accesskit::Node::new(role);
                             let scale = window.scale_factor();
-                            node.set_bounds(accesskit::Rect {
-                                x0: (bounds.origin.x.0 * scale) as f64,
-                                y0: (bounds.origin.y.0 * scale) as f64,
-                                x1: ((bounds.origin.x.0 + bounds.size.width.0) * scale) as f64,
-                                y1: ((bounds.origin.y.0 + bounds.size.height.0) * scale) as f64,
-                            });
+                            let scale_rect = |bounds: Bounds<Pixels>| {
+                                let corner = bounds.bottom_right();
+                                accesskit::Rect::new(
+                                    (bounds.origin.x.0 * scale) as f64,
+                                    (bounds.origin.y.0 * scale) as f64,
+                                    (corner.x.0 * scale) as f64,
+                                    (corner.y.0 * scale) as f64,
+                                )
+                            };
+                            let mask = window.content_mask().bounds;
+                            let viewport = Bounds {
+                                origin: Point::default(),
+                                size: window.viewport_size(),
+                            };
+                            let hit_clip = (mask != viewport || bounds.intersect(&mask) != bounds)
+                                .then(|| scale_rect(mask));
+                            node.set_bounds(scale_rect(bounds));
                             self.element.write_a11y_info(&mut node);
-                            window.a11y.set_bounds(node_id, bounds);
                             pushed_a11y_node = window.a11y.nodes.push(node_id, node);
+                            if pushed_a11y_node {
+                                window.a11y.set_bounds(node_id, bounds, hit_clip);
+                            }
                             #[cfg(debug_assertions)]
                             if pushed_a11y_node {
                                 let view = window
