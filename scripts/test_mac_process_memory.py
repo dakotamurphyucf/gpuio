@@ -250,8 +250,8 @@ class PhysicalMemory(unittest.TestCase):
                 child = SimpleNamespace(pid=123, stdin=io.BytesIO())
                 vmmap_count = 0
                 preface = {
-                    'recovered_with_warning': warning * 3,
-                    'wrong_warning_pid': warning.replace(b'[456:', b'[457:'),
+                    'recovered_with_warning': warning * 4,
+                    'wrong_warning_pid': warning + warning.replace(b'[456:', b'[457:'),
                 }.get(outcome, b'')
                 diagnostic_bytes = preface + diagnostic
                 if outcome == 'unknown_diagnostic':

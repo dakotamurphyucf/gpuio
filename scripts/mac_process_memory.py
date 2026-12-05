@@ -102,12 +102,9 @@ def lost_map_diagnostic(path):
     with path.open('rb') as stderr:
         line = stderr.readline()
         warning_pid = None
-        # The runner sometimes emits up to three of these warnings before
-        # the task-port diagnostics. They alone never authorize recovery.
-        for _ in range(3):
-            warning = symbolicator_warning.fullmatch(line)
-            if warning is None:
-                break
+        # The runner can emit repeated warnings before the task-port
+        # diagnostics. The warnings alone never authorize recovery.
+        while warning := symbolicator_warning.fullmatch(line):
             if warning_pid is not None and warning_pid != warning[1]:
                 return False
             warning_pid = warning[1]
