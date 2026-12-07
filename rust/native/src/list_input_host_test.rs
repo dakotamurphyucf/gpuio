@@ -441,24 +441,27 @@ fn multiline_query_keeps_editor_keys_and_routes_completion_while_focused() {
     );
     focus(&owner, cx, n(1));
     let text = "first line\nsecond line";
-    cx.update(|window, cx| {
-        owner.update(cx, |view, cx| {
-            let editor = view.editors.get_mut(&n(1)).unwrap();
-            let end = text.len() as i64;
-            assert!(matches!(
-                editor.command(
-                    &EditorCommand::Select(EditorSelection {
-                        anchor: end,
-                        head: end
-                    }),
-                    window,
-                    cx,
-                ),
-                EditorResult::Applied(_)
-            ));
+    let set_end = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            owner.update(cx, |view, cx| {
+                let editor = view.editors.get_mut(&n(1)).unwrap();
+                let end = text.len() as i64;
+                assert!(matches!(
+                    editor.command(
+                        &EditorCommand::Select(EditorSelection {
+                            anchor: end,
+                            head: end
+                        }),
+                        window,
+                        cx,
+                    ),
+                    EditorResult::Applied(_)
+                ));
+            });
         });
-    });
-    draw(cx);
+        draw(cx);
+    };
+    set_end(cx);
     assert_eq!(
         ax(cx, "ChatML expression").1.role(),
         gpui::accesskit::Role::MultilineTextInput
@@ -494,16 +497,32 @@ fn multiline_query_keeps_editor_keys_and_routes_completion_while_focused() {
     cx.simulate_keystrokes("shift-up");
     draw(cx);
     assert!(requests(&transport).is_empty());
-    cx.update(|window, cx| {
+    let previous_head = cx.update(|window, cx| {
         owner.update(cx, |view, cx| {
             let snapshot = view.editors[&n(1)].snapshot(window, cx);
             assert!(snapshot.focused);
             assert_eq!(snapshot.text, text);
             assert_eq!(snapshot.selection.anchor, text.len() as i64);
             assert!(snapshot.selection.head < snapshot.selection.anchor);
+            snapshot.selection.head
+        })
+    });
+    cx.simulate_keystrokes("shift-down");
+    draw(cx);
+    assert!(requests(&transport).is_empty());
+    cx.update(|window, cx| {
+        owner.update(cx, |view, cx| {
+            let snapshot = view.editors[&n(1)].snapshot(window, cx);
+            assert_eq!(snapshot.text, text);
+            assert_eq!(snapshot.selection.anchor, text.len() as i64);
+            assert!(snapshot.selection.head > previous_head);
         });
     });
-    cx.simulate_keystrokes("shift-down shift-enter");
+
+    // The native selection keys move by line boundaries. Place the exact caret
+    // for the independent newline check after verifying both directions.
+    set_end(cx);
+    cx.simulate_keystrokes("shift-enter");
     draw(cx);
     assert!(requests(&transport).is_empty());
     cx.update(|window, cx| {
