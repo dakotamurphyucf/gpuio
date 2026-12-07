@@ -1,4 +1,4 @@
-# Production bridge implementation contract (encoding family v1, epoch 13)
+# Production bridge implementation contract (encoding family v1, epoch 14)
 
 Implementation contract for OCH-7. Hosted acceptance is recorded in Linear. This is separate from the private foundation smoke
 protocol. No released protocol compatibility is promised before the first API
@@ -7,9 +7,18 @@ OCaml/Rust definitions and an independent full-field fixture.
 
 ## Exact version boundary
 
-The current handshake requires **epoch 13** in both runtimes. Epochs 1–12 and unknown
+The current handshake requires **epoch 14** in both runtimes. Epochs 1–13 and unknown
 future epochs are rejected before tree operations. The legacy positive signed
 capability mask is full (bits 0–62).
+
+Epoch 14 appends editor command tag 13, `Select_at_selection`. The command
+carries the destination's directed UTF-8 byte selection and the shared observed
+revision, directed selection and focus requirement. The native executor
+checks the editor lease, marked text and the observed state before applying
+ordinary selection. Text, edit revision and the Undo/Redo stacks remain
+intact. The existing `Select`, revision-only replacement and guarded
+replacement keep their encodings. Build the native and OCaml runtimes from
+the same revision.
 
 Epoch 13 appends editor command tag 12, `Replace_at_selection`, and editor error
 tag 14, `Stale_selection`. The command carries the existing replacement text,

@@ -416,22 +416,33 @@ module Expert = struct
     | Read_snapshot -> Read_snapshot
   ;;
 
-  let replace_at_selection_to_wire expected ~focus ~selection ~undo text
-    : Gpuio_protocol.Wire.Editor.Command.t
+  let observed_selection expected ~focus : Gpuio_protocol.Wire.Editor.Observed_selection.t
     =
     let require_focus =
       match (focus : Focus_requirement.t) with
       | Allow_unfocused -> false
       | Require_focused -> true
     in
+    { revision = Revision.to_int64 (Snapshot.revision expected)
+    ; selection = selection_to_wire (Snapshot.selection expected)
+    ; require_focus
+    }
+  ;;
+
+  let replace_at_selection_to_wire expected ~focus ~selection ~undo text
+    : Gpuio_protocol.Wire.Editor.Command.t
+    =
     Replace_at_selection
       ( text
       , selection_policy_to_wire selection
       , undo_policy_to_wire undo
-      , { revision = Revision.to_int64 (Snapshot.revision expected)
-        ; selection = selection_to_wire (Snapshot.selection expected)
-        ; require_focus
-        } )
+      , observed_selection expected ~focus )
+  ;;
+
+  let select_at_selection_to_wire expected ~focus ~selection
+    : Gpuio_protocol.Wire.Editor.Command.t
+    =
+    Select_at_selection (selection_to_wire selection, observed_selection expected ~focus)
   ;;
 
   let error_of_wire : Gpuio_protocol.Wire.Editor.Error.t -> Command_error.t = function

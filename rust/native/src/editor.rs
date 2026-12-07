@@ -631,6 +631,38 @@ fn replace<M: InputModeKind>(
     Ok(())
 }
 
+fn validate_observed_selection<M: InputModeKind>(
+    state: &InputBaseState<M>,
+    expected: &EditorObservedSelection,
+    window: &Window,
+    cx: &App,
+) -> Result<(), EditorError> {
+    if expected.require_focus
+        && (!window.is_window_active() || !state.focus_handle(cx).is_focused(window))
+    {
+        return Err(EditorError::FocusBlocked);
+    }
+    if expected.revision != state.bridge_revision() {
+        return Err(EditorError::StaleRevision);
+    }
+    let (anchor, head) = state.bridge_selection();
+    if (anchor as i64, head as i64) != (expected.selection.anchor, expected.selection.head) {
+        return Err(EditorError::StaleSelection);
+    }
+    Ok(())
+}
+
+fn apply_selection<M: InputModeKind>(
+    state: &mut InputBaseState<M>,
+    selection: &EditorSelection,
+    cx: &mut Context<InputBaseState<M>>,
+) -> Result<(), EditorError> {
+    let text = state.value();
+    let (anchor, head) = valid_selection(selection, &text).ok_or(EditorError::InvalidSelection)?;
+    assert!(state.bridge_select(anchor, head, cx));
+    Ok(())
+}
+
 pub(super) fn apply<M: InputModeKind>(
     state: &mut InputBaseState<M>,
     command: &EditorCommand,
@@ -651,26 +683,15 @@ pub(super) fn apply<M: InputModeKind>(
             replace(state, (text, selection, *undo), single_line, window, cx)?;
         }
         EditorCommand::ReplaceAtSelection(text, selection, undo, expected) => {
-            if expected.require_focus
-                && (!window.is_window_active() || !state.focus_handle(cx).is_focused(window))
-            {
-                return Err(EditorError::FocusBlocked);
-            }
-            if expected.revision != state.bridge_revision() {
-                return Err(EditorError::StaleRevision);
-            }
-            let (anchor, head) = state.bridge_selection();
-            if (anchor as i64, head as i64) != (expected.selection.anchor, expected.selection.head)
-            {
-                return Err(EditorError::StaleSelection);
-            }
+            validate_observed_selection(state, expected, window, cx)?;
             replace(state, (text, selection, *undo), single_line, window, cx)?;
         }
+        EditorCommand::SelectAtSelection(selection, expected) => {
+            validate_observed_selection(state, expected, window, cx)?;
+            apply_selection(state, selection, cx)?;
+        }
         EditorCommand::Select(selection) => {
-            let text = state.value();
-            let (anchor, head) =
-                valid_selection(selection, &text).ok_or(EditorError::InvalidSelection)?;
-            assert!(state.bridge_select(anchor, head, cx));
+            apply_selection(state, selection, cx)?;
         }
         EditorCommand::Focus => state.focus(window, cx),
         EditorCommand::Undo => {
@@ -1555,7 +1576,12 @@ impl Instance {
         if self.document.is_some() && replacing {
             return EditorResult::Failed(EditorError::NotEditable);
         }
-        if matches!(command, EditorCommand::ReplaceAtSelection(_, _, _, expected) if expected.require_focus)
+        let observed_selection = match command {
+            EditorCommand::ReplaceAtSelection(_, _, _, expected)
+            | EditorCommand::SelectAtSelection(_, expected) => Some(expected),
+            _ => None,
+        };
+        if observed_selection.is_some_and(|expected| expected.require_focus)
             && !self.route.gate.borrow().eligible(self.route.node)
         {
             return EditorResult::Failed(EditorError::FocusBlocked);

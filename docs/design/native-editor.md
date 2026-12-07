@@ -87,6 +87,16 @@ keeps the current focus and uses the ordinary replacement and undo policies.
 The existing `replace_if_unchanged` remains the revision-only operation for an
 explicit programmatic replacement where caret movement need not cancel it.
 
+For caret movement or a programmatic range relative to an observed caret, use
+`Gpuio_eio.Text_input.select_if_selection_unchanged`. The same lease,
+revision, directed selection, focus and composition checks protect the
+movement. The editor applies the destination through its ordinary selection
+path and retains text, edit revision and Undo/Redo history. A destination
+must use valid UTF-8 boundaries in the current editor. The unconditional
+`select` operation is still available when an observed caret and revision are
+irrelevant. This conditional selection operation requires a matched
+epoch-14 native bridge.
+
 Bridge-owned single-line and multiline editors retain the bounded draft and
 active selection at the start of native composition. Cancelling marked text
 restores both, including when an input method explicitly reconverts preceding

@@ -1348,6 +1348,13 @@ module Window = struct
         (Input.Expert.replace_at_selection_to_wire snapshot ~focus ~selection ~undo text)
     ;;
 
+    let editor_select_at_selection t snapshot ~focus ~selection =
+      editor_snapshot_command
+        t
+        (editor_target snapshot)
+        (Input.Expert.select_at_selection_to_wire snapshot ~focus ~selection)
+    ;;
+
     let retained_editor_command t ~controller attachment command =
       Bonsai.Effect.map
         (editor_command_at t (retained_editor_target ~controller attachment) command)

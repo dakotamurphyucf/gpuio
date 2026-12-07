@@ -33,6 +33,11 @@ type t =
            , Input.Command_error.t )
            Result.t
            Bonsai.Effect.t
+  ; select_at_selection :
+      Input.Snapshot.t
+      -> focus:Input.Focus_requirement.t
+      -> selection:Input.Selection.t
+      -> (Input.Snapshot.t, Input.Command_error.t) Result.t Bonsai.Effect.t
   ; initial_text : string
   ; on_submit : Input.Submission.t -> unit Bonsai.Effect.t
   ; on_event : Input.Event.t -> unit Bonsai.Effect.t
@@ -60,6 +65,7 @@ let create window ~config ?(initial_text = "") ?on_submit graph =
   in
   { editor
   ; replace_at_selection = App.Window.Expert.editor_replace_at_selection window
+  ; select_at_selection = App.Window.Expert.editor_select_at_selection window
   ; query_hint = App.Window.Expert.editor_content_hint_status window
   ; query_range = App.Window.Expert.editor_range_bounds window
   ; query_viewport = App.Window.Expert.editor_viewport window
@@ -109,6 +115,11 @@ let replace_if_unchanged t expected ~selection ~undo text =
 let replace_if_selection_unchanged t expected ~focus ~selection ~undo text =
   Editor_controller.with_observed_editor t.editor expected ~f:(fun () ->
     t.replace_at_selection expected ~focus ~selection ~undo text)
+;;
+
+let select_if_selection_unchanged t expected ~focus ~selection =
+  Editor_controller.with_observed_editor t.editor expected ~f:(fun () ->
+    t.select_at_selection expected ~focus ~selection)
 ;;
 
 let submit t =
@@ -214,6 +225,8 @@ let%test_module "hint status observations" =
           { editor
           ; replace_at_selection =
               (fun _ ~focus:_ ~selection:_ ~undo:_ _ -> failwith "unexpected replacement")
+          ; select_at_selection =
+              (fun _ ~focus:_ ~selection:_ -> failwith "unexpected guarded selection")
           ; query_hint =
               (fun expected ->
                 E.Expert.of_fun ~f:(fun ~callback ->
@@ -327,6 +340,8 @@ let%test_module "hint status observations" =
           { editor
           ; replace_at_selection =
               (fun _ ~focus:_ ~selection:_ ~undo:_ _ -> failwith "unexpected replacement")
+          ; select_at_selection =
+              (fun _ ~focus:_ ~selection:_ -> failwith "unexpected guarded selection")
           ; query_hint = (fun _ -> failwith "unexpected hint query")
           ; query_range = (fun _ _ -> failwith "unexpected range query")
           ; query_viewport =
@@ -441,6 +456,8 @@ let%test_module "hint status observations" =
           { editor
           ; replace_at_selection =
               (fun _ ~focus:_ ~selection:_ ~undo:_ _ -> failwith "unexpected replacement")
+          ; select_at_selection =
+              (fun _ ~focus:_ ~selection:_ -> failwith "unexpected guarded selection")
           ; query_hint = (fun _ -> failwith "hint")
           ; query_range = (fun _ _ -> failwith "unexpected range query")
           ; query_viewport = (fun _ -> failwith "viewport")
@@ -633,6 +650,8 @@ let%test_module "range geometry observations" =
           { editor
           ; replace_at_selection =
               (fun _ ~focus:_ ~selection:_ ~undo:_ _ -> failwith "unexpected replacement")
+          ; select_at_selection =
+              (fun _ ~focus:_ ~selection:_ -> failwith "unexpected guarded selection")
           ; query_hint = (fun _ -> failwith "hint")
           ; query_viewport = (fun _ -> failwith "viewport")
           ; query_range =

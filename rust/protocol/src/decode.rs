@@ -1823,6 +1823,18 @@ impl Decoder<'_> {
         Ok((text, selection, undo))
     }
 
+    fn editor_observed_selection(&mut self) -> Result<EditorObservedSelection, DecodeError> {
+        let revision = self.int()?;
+        if revision < 0 {
+            return Err(DecodeError::Malformed);
+        }
+        Ok(EditorObservedSelection {
+            revision,
+            selection: self.editor_selection()?,
+            require_focus: self.boolean()?,
+        })
+    }
+
     fn editor_command(&mut self) -> Result<EditorCommand, DecodeError> {
         Ok(match self.tag()? {
             0 => {
@@ -1861,17 +1873,17 @@ impl Decoder<'_> {
             }
             12 => {
                 let (text, selection, undo) = self.editor_replacement()?;
-                let revision = self.int()?;
-                if revision < 0 {
-                    return Err(DecodeError::Malformed);
-                }
-                let expected = EditorObservedSelection {
-                    revision,
-                    selection: self.editor_selection()?,
-                    require_focus: self.boolean()?,
-                };
-                EditorCommand::ReplaceAtSelection(text, selection, undo, expected)
+                EditorCommand::ReplaceAtSelection(
+                    text,
+                    selection,
+                    undo,
+                    self.editor_observed_selection()?,
+                )
             }
+            13 => EditorCommand::SelectAtSelection(
+                self.editor_selection()?,
+                self.editor_observed_selection()?,
+            ),
             _ => return Err(DecodeError::Malformed),
         })
     }
@@ -1978,7 +1990,12 @@ pub fn decode(bytes: &[u8]) -> Result<Message, DecodeError> {
             let window = d.window()?;
             let node = d.node()?;
             let command = d.editor_command()?;
-            if correlation <= 0 && matches!(command, EditorCommand::ReplaceAtSelection(..)) {
+            if correlation <= 0
+                && matches!(
+                    command,
+                    EditorCommand::ReplaceAtSelection(..) | EditorCommand::SelectAtSelection(..)
+                )
+            {
                 return Err(DecodeError::Malformed);
             }
             Message::EditorCommand(correlation, window, node, command)

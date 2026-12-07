@@ -35,7 +35,7 @@ module Notification = Notification_wire
 module Grid_location = Grid_location_wire
 
 (* Epoch 13 adds replacement guarded by the observed editor selection. *)
-let version = 13L
+let version = 14L
 let capabilities = 9223372036854775807L
 let max_message_bytes = 1_048_576
 
@@ -1085,6 +1085,10 @@ module Message = struct
           (match selection with
           | Start | End | Preserve -> false
           | Select range -> not (Editor.Selection.valid range))
+      | Editor_command (correlation, _, _, Select_at_selection (selection, observed)) ->
+        Int64.(correlation <= 0L || observed.revision < 0L)
+        || (not (Editor.Selection.valid observed.selection))
+        || not (Editor.Selection.valid selection)
       | Hello _
       | Open _
       | Close _

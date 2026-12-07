@@ -9,8 +9,8 @@ pub use crate::toast::*;
 use crate::{HandlerId, NodeId, WindowId};
 use binprot::macros::BinProtWrite;
 
-// Exact epoch 13 adds replacement guarded by the observed editor selection.
-pub const VERSION: i64 = 13;
+// Exact epoch 14 adds selection-only commands guarded by the observed editor selection.
+pub const VERSION: i64 = 14;
 pub const CAP_TREE: i64 = 1;
 pub const CAP_NATIVE_STYLES: i64 = 2;
 pub const CAP_FRAME_EVENTS: i64 = 4;
@@ -537,6 +537,7 @@ pub enum EditorCommand {
         EditorUndoPolicy,
         EditorObservedSelection,
     ),
+    SelectAtSelection(EditorSelection, EditorObservedSelection),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BinProtWrite)]
 pub enum EditorError {

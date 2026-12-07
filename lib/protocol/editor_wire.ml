@@ -86,6 +86,7 @@ module Command = struct
     | Read_range_bounds of int64 * Selection.t
     | Replace_at_selection of
         string * Selection_policy.t * Undo_policy.t * Observed_selection.t
+    | Select_at_selection of Selection.t * Observed_selection.t
   [@@deriving bin_io, equal, sexp_of]
 end
 

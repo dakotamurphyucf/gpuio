@@ -612,6 +612,7 @@ fn edit_matches(command: &EditorCommand, previous: &Snapshot, next: &Snapshot) -
         | EditorCommand::ScrollViewport(_)
         | EditorCommand::Search(_)
         | EditorCommand::ReplaceAtSelection(..)
+        | EditorCommand::SelectAtSelection(..)
         | EditorCommand::ReadRangeBounds(..) => false, // never prepared
     }
 }

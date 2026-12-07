@@ -9,7 +9,8 @@
    bridge-source-editor.hex
    editor-replace-observed.hex
    editor-replace-legacy.hex
-   editor-replace-stale-selection.hex))
+   editor-replace-stale-selection.hex
+   editor-select-observed.hex))
  (preprocess
   (pps ppx_jane)))
 
@@ -18,3 +19,5 @@
 (copy_files ../fixtures/bridge-source-editor.hex)
 
 (copy_files ../fixtures/editor-replace-*.hex)
+
+(copy_files ../fixtures/editor-select-observed.hex)

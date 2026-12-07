@@ -133,7 +133,10 @@ let%expect_test "source editor retains its tag across the current exact bridge h
     false |}]
 ;;
 
-let%expect_test "observed editor replacement and old replacement have distinct wire tags" =
+let%expect_test
+    "guarded selection, guarded replacement and ordinary replacement have distinct wire \
+     tags"
+  =
   Eio_main.run (fun env ->
     let cwd = Eio.Stdenv.cwd env in
     let compare_bytes file encoded =
@@ -146,16 +149,14 @@ let%expect_test "observed editor replacement and old replacement have distinct w
     let destination : Wire.Editor.Selection_policy.t =
       Select { anchor = 4L; head = 4L }
     in
+    let observed : Wire.Editor.Observed_selection.t =
+      { revision = 3L; selection = { anchor = 2L; head = 0L }; require_focus = true }
+    in
     let commands : (string * Wire.Editor.Command.t) list =
       [ ( "editor-replace-observed.hex"
-        , Replace_at_selection
-            ( "Task"
-            , destination
-            , Record
-            , { revision = 3L
-              ; selection = { anchor = 2L; head = 0L }
-              ; require_focus = true
-              } ) )
+        , Replace_at_selection ("Task", destination, Record, observed) )
+      ; ( "editor-select-observed.hex"
+        , Select_at_selection ({ anchor = 4L; head = 2L }, observed) )
       ; "editor-replace-legacy.hex", Replace ("Task", destination, Record, Some 3L)
       ]
     in
@@ -163,11 +164,24 @@ let%expect_test "observed editor replacement and old replacement have distinct w
       Wire.Message.encode (Editor_command (7L, window, child, command))
       |> Or_error.ok_exn
       |> compare_bytes file);
-    let _, guarded = List.hd_exn commands in
-    Expect_test_helpers_core.require
-      [%here]
-      (Or_error.is_error
-         (Wire.Message.encode (Editor_command (0L, window, child, guarded))));
+    let invalid =
+      [ 0L, snd (List.hd_exn commands)
+      ; 0L, Select_at_selection ({ anchor = 4L; head = 2L }, observed)
+      ; 7L, Select_at_selection ({ anchor = 4L; head = 262_145L }, observed)
+      ; ( 7L
+        , Select_at_selection
+            ({ anchor = 4L; head = 2L }, { observed with revision = -1L }) )
+      ; ( 7L
+        , Select_at_selection
+            ( { anchor = 4L; head = 2L }
+            , { observed with selection = { anchor = -1L; head = 0L } } ) )
+      ]
+    in
+    List.iter invalid ~f:(fun (correlation, command) ->
+      Expect_test_helpers_core.require
+        [%here]
+        (Or_error.is_error
+           (Wire.Message.encode (Editor_command (correlation, window, child, command)))));
     let result : Wire.Event.t =
       Editor_result (7L, window, child, Failed Stale_selection)
     in

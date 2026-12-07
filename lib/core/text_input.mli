@@ -262,5 +262,11 @@ module Expert : sig
     -> string
     -> Gpuio_protocol.Wire.Editor.Command.t
 
+  val select_at_selection_to_wire
+    :  Snapshot.t
+    -> focus:Focus_requirement.t
+    -> selection:Selection.t
+    -> Gpuio_protocol.Wire.Editor.Command.t
+
   val error_of_wire : Gpuio_protocol.Wire.Editor.Error.t -> Command_error.t
 end

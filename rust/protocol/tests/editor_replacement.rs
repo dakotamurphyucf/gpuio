@@ -85,3 +85,49 @@ fn guarded_editor_replacement_has_independent_bytes_and_preserves_the_legacy_enc
         ))
     );
 }
+
+#[test]
+fn guarded_selection_has_a_distinct_wire_tag_and_rejects_invalid_observations() {
+    let window = WindowId::from_parts(0, 1).unwrap();
+    let node = NodeId::from_parts(1, 2).unwrap();
+    let message = |correlation, revision, destination_head, observed_anchor| {
+        Message::EditorCommand(
+            correlation,
+            window,
+            node,
+            EditorCommand::SelectAtSelection(
+                EditorSelection {
+                    anchor: 4,
+                    head: destination_head,
+                },
+                EditorObservedSelection {
+                    revision,
+                    selection: EditorSelection {
+                        anchor: observed_anchor,
+                        head: 0,
+                    },
+                    require_focus: true,
+                },
+            ),
+        )
+    };
+    let approved = message(7, 3, 2, 2);
+    let mut expected = fixture(include_str!(
+        "../../../test/fixtures/editor-select-observed.hex"
+    ));
+    assert_eq!(bytes(&approved), expected);
+    assert_eq!(decode(&expected).unwrap(), approved);
+    for end in 0..expected.len() {
+        assert!(decode(&expected[..end]).is_err());
+    }
+    *expected.last_mut().unwrap() = 2;
+    assert!(decode(&expected).is_err());
+    for invalid in [
+        message(0, 3, 2, 2),
+        message(7, -1, 2, 2),
+        message(7, 3, -1, 2),
+        message(7, 3, 2, 262145),
+    ] {
+        assert!(decode(&bytes(&invalid)).is_err());
+    }
+}
