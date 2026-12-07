@@ -17,7 +17,10 @@ final selection policy and undo policy, followed by a nonnegative observed
 revision, directed UTF-8 byte selection and a focus requirement Boolean. The
 native editor verifies its retained lease and compares the observed state before
 performing the replacement. The existing revision-only command keeps its tag
-and payload. Build and install both runtimes from the same revision.
+and payload. A managed list query supports a direct sibling Input or Textarea
+with exclusive ownership. This uses the existing list query node field. Earlier
+epoch-13 native builds reject the Textarea case. Build and install both runtimes
+from the same revision.
 
 Epoch 12 appends message 25, `Open_with_profile`. It carries the existing
 configured window fields followed by a retained-tree profile byte.

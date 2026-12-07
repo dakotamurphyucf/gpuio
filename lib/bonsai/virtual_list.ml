@@ -40,12 +40,15 @@ module Input = struct
         in
         match matches with
         | [ view ] ->
-          Gpuio.View.Expert.Kind.equal (Gpuio.View.Expert.describe view).kind Input
+          (match (Gpuio.View.Expert.describe view).kind with
+           | Input | Textarea -> true
+           | _ -> false)
         | _ -> false)
     in
     if not valid
     then
-      Or_error.error_string "list query must name exactly one Input in before/after slots"
+      Or_error.error_string
+        "list query must name exactly one text input in before/after slots"
     else
       Ok
         { epoch

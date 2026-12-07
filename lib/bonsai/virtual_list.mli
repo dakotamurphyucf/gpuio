@@ -9,8 +9,9 @@ module Input : sig
       An accessibility List_box role is required; tree input is incompatible. *)
   type 'key t
 
-  (** [query] names one direct Input view in [before]/[after]. These are siblings
-      of the actual native list, inside its existing public layout wrapper. They
+  (** [query] names one direct single-line or multiline [Gpuio.View.text_input] in
+      [before]/[after]. These are siblings of the actual native list inside its existing
+      public layout wrapper. They
       may also contain loading, empty-state or footer content. Updating slots or
       query input preserves the keyed list owner and its rows/scroll handles.
       Give fixed-height query/status controls nonshrinking styles as appropriate.

@@ -62,6 +62,9 @@ fn list_config() -> ListConfig {
     }
 }
 fn session() -> Session {
+    session_with_query(Kind::Input)
+}
+fn session_with_query(query_kind: Kind) -> Session {
     let mut s = Session::default();
     s.hello(VERSION, CAPABILITIES).unwrap();
     s.open(1, window(), "List", 400., 300.).unwrap();
@@ -93,7 +96,7 @@ fn session() -> Session {
                 }],
             ),
             Op::Splice(node(1), 0, 0, vec![node(2)]),
-            Op::Create(node(3), Kind::Input, String::new(), Some(handler())),
+            Op::Create(node(3), query_kind, String::new(), Some(handler())),
             Op::SetEditor(
                 node(3),
                 EditorConfig {
@@ -193,7 +196,27 @@ fn admission_is_atomic_and_requires_listbox_handler_order_and_input_exclusivity(
 }
 #[test]
 fn query_links_are_unique_and_removing_or_reparenting_a_query_revalidates_owners() {
-    let mut s = session();
+    for kind in [Kind::Input, Kind::Textarea] {
+        assert_query_ownership(kind);
+    }
+}
+fn assert_query_ownership(kind: Kind) {
+    let mut s = session_with_query(kind);
+    assert_eq!(
+        s.tree(window()).unwrap().list_query_owner(node(3)),
+        Some(node(1))
+    );
+    rejects(
+        &mut s,
+        vec![Op::SetListInput(
+            node(1),
+            Some(Config {
+                query: Some(node(4)),
+                generation: 2,
+                ..config()
+            }),
+        )],
+    );
     rejects_with(
         &mut s,
         vec![Op::Splice(node(0), 1, 1, vec![]), Op::Remove(node(3))],

@@ -2120,7 +2120,10 @@ impl Plan<'_> {
         }
         if let Some(query) = config.query {
             let query = self.node(query)?;
-            if query.kind != Kind::Input || node.parent.is_none() || query.parent != node.parent {
+            if !matches!(query.kind, Kind::Input | Kind::Textarea)
+                || node.parent.is_none()
+                || query.parent != node.parent
+            {
                 return Err(ErrorCode::InvalidTree);
             }
         }

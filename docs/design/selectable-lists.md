@@ -99,9 +99,9 @@ VirtualList, and excludes tree/table input on the same owner. Either list axis i
 valid. A cursor belongs to the current logical order; when mounted, it must have
 enabled Option metadata. The cursor may be unmounted pending reveal/materialization.
 
-A query editor is a real single-line Input sibling with one list owner, within
-a common container. Raw node IDs are an internal adapter concern, not an
-application API. Removing/reparenting an editor or changing option metadata also
+A query editor is a real single-line Input or multiline Textarea sibling with
+one list owner within a common container. Raw node IDs are internal to the
+adapter. Removing/reparenting an editor or changing option metadata also
 revalidates the unchanged list owner; a rejected transaction preserves the old
 tree and generation. Updating query ownership, disabled state or navigation
 selection policy requires a strictly newer interaction generation. Cursor and
@@ -136,8 +136,10 @@ back with rejected prepaint attempts; it does not move keyboard focus.
 Window routing honors explicit Override shortcuts first, then list input before
 editor-bound Enter/Escape. List routing declines inactive windows, composition,
 hidden/disabled owners and unrelated child-editor focus. Queries retain ordinary
-text, caret, Home/End, Space and Tab behavior; Up/Down navigate results. A focused
-list uses its configured axis and Home/End. Shift requests a range, the platform
+text, caret, Home/End, Space and Tab behavior. Plain Up and Down navigate
+results. In a multiline query, modified Up and Down retain native selection and
+movement, and Shift+Enter retains native editing. A focused list uses its
+configured axis and Home/End. Shift requests a range, the platform
 selection modifier requests cursor-only navigation, and ordinary arrows follow
 selection-on-navigation policy. Space toggles the active option; Enter confirms,
 platform-modifier Enter confirms secondarily, Shift-F10 opens context and Escape

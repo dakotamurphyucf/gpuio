@@ -232,11 +232,17 @@ let%expect_test
   [%expect {| |}]
 ;;
 
-let%expect_test "query descriptors reject ambiguous, nested and multiline editors" =
+let%expect_test "query descriptors require one direct text input sibling" =
   let key = G.Key.of_string_exn "query" in
   let q = query () in
+  ignore (input (query ~mode:Multiline ()) ~after:true (ref []) : int V.Input.t);
   List.iter
-    [ [ q; q ]; [ G.View.column [ q ] ]; [ query ~mode:Multiline () ]; [] ]
+    [ [ q; q ]
+    ; [ G.View.column [ q ] ]
+    ; [ G.View.column [ query ~mode:Multiline () ] ]
+    ; [ G.View.text ~key "Not an input" ]
+    ; []
+    ]
     ~f:(fun before ->
       assert (
         Result.is_error
