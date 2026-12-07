@@ -116,20 +116,21 @@ let show t metadata =
   accept t |> Option.value_exn
 ;;
 
-let field tx label =
-  let node =
-    List.find_map_exn tx.W.Transaction.operations ~f:(function
-      | Set_editor (id, config) when String.equal config.label label -> Some id
-      | _ -> None)
-  in
-  let handler =
-    List.find_map_exn tx.operations ~f:(function
-      | Create (id, Textarea, _, Some handler) when Gpuio_protocol.Node_id.equal id node
-        -> Some handler
-      | _ -> None)
-  in
-  node, handler
+let field_opt tx label =
+  List.find_map tx.W.Transaction.operations ~f:(function
+    | Set_editor (id, config) when String.equal config.label label -> Some id
+    | _ -> None)
+  |> Option.map ~f:(fun node ->
+    let handler =
+      List.find_map_exn tx.operations ~f:(function
+        | Create (id, Textarea, _, Some handler) when Gpuio_protocol.Node_id.equal id node
+          -> Some handler
+        | _ -> None)
+    in
+    node, handler)
 ;;
+
+let field tx label = field_opt tx label |> Option.value_exn
 
 let wire ?(composition = None) revision text : W.Editor.Snapshot.t =
   { revision; text; selection = { anchor = 0L; head = 0L }; composition; focused = true }
@@ -180,12 +181,16 @@ let invoke t name =
   ignore (accept t : W.Transaction.t option)
 ;;
 
-let mount ?mode t activation =
-  let tx = show t (search ?mode activation) in
+let mount ?(mode = Gpuio_protocol.Editor_search_wire.Mode.Find) t activation =
+  let tx = show t (search ~mode activation) in
   let query = field tx "Find in editor"
-  and replacement = field tx "Replace with" in
+  and replacement = field_opt tx "Replace with" in
+  assert (
+    Bool.equal
+      (Option.is_some replacement)
+      (Gpuio_protocol.Editor_search_wire.Mode.equal mode Replace));
   observe t query 0L "one";
-  observe t replacement 0L "";
+  Option.iter replacement ~f:(fun replacement -> observe t replacement 0L "");
   let initial = Queue.dequeue_exn t.edits in
   assert (
     match initial.command with
@@ -202,7 +207,7 @@ let mount ?mode t activation =
     match echoed with
     | Set_query_text query -> String.equal (S.Query.to_string query) "one"
     | _ -> false);
-  complete (Ok (Observed (search ?mode activation)));
+  complete (Ok (Observed (search ~mode activation)));
   cycle t;
   ignore (accept t : W.Transaction.t option);
   query, replacement
@@ -252,10 +257,7 @@ let%expect_test
   invoke t "close";
   let pending = Queue.dequeue_exn t.edits in
   ignore (show t (search ~mode:Closed 1L) : W.Transaction.t);
-  ignore
-    (mount t 2L
-     : (Gpuio_protocol.Node_id.t * Gpuio_protocol.Handler_id.t)
-       * (Gpuio_protocol.Node_id.t * Gpuio_protocol.Handler_id.t));
+  let _, _ = mount ~mode:Replace t 2L in
   resolve_edit t pending 3L "one";
   assert (Queue.is_empty t.searches && Queue.is_empty t.edits);
   invoke t "close";
@@ -354,6 +356,30 @@ let%expect_test "replacement uses the displayed stamp and exact committed field 
     {| pending query and composition reject; exact stamp/text sent; oversized query stays local |}]
 ;;
 
+let%expect_test "Find releases the replacement field and Replace remounts its draft" =
+  let t = create () in
+  let _, replacement = mount ~mode:Replace t 1L in
+  let replacement = Option.value_exn replacement in
+  observe t replacement 1L "saved draft";
+  let find = show t (search 2L) in
+  assert (Option.is_none (field_opt find "Replace with"));
+  assert (
+    List.exists find.operations ~f:(function
+      | Remove node -> Gpuio_protocol.Node_id.equal node (fst replacement)
+      | _ -> false));
+  let reopen = show t (search ~mode:Replace 3L) in
+  let replacement, _ = field reopen "Replace with" in
+  assert (
+    List.exists reopen.operations ~f:(function
+      | Create (node, Textarea, draft, _)
+        when Gpuio_protocol.Node_id.equal node replacement ->
+        String.equal draft "saved draft"
+      | _ -> false));
+  Driver.close t.driver;
+  print_endline "Find releases the native input; Replace restores committed text";
+  [%expect {| Find releases the native input; Replace restores committed text |}]
+;;
+
 let%expect_test "typing back to the observed query still supersedes an in-flight edit" =
   let t = create () in
   let query, _ = mount t 1L in
@@ -398,10 +424,7 @@ let%expect_test "search shortcut scopes preserve document newlines and compositi
     |> Gpuio.Command.Registry.to_list
   in
   assert (List.length (registry (root ())) = 2);
-  ignore
-    (mount t 1L
-     : (Gpuio_protocol.Node_id.t * Gpuio_protocol.Handler_id.t)
-       * (Gpuio_protocol.Node_id.t * Gpuio_protocol.Handler_id.t));
+  let _, _ = mount t 1L in
   let commands = registry (root ()) in
   assert (List.length commands = 5);
   let shortcuts commands =
@@ -438,10 +461,7 @@ let%expect_test "search shortcut scopes preserve document newlines and compositi
 
 let%expect_test "a duplicate query echo does not swallow an in-flight Next gesture" =
   let t = create () in
-  ignore
-    (mount t 1L
-     : (Gpuio_protocol.Node_id.t * Gpuio_protocol.Handler_id.t)
-       * (Gpuio_protocol.Node_id.t * Gpuio_protocol.Handler_id.t));
+  let _, _ = mount t 1L in
   invoke t "next";
   let read = Queue.dequeue_exn t.edits in
   resolve_edit t read 2L "two";
@@ -488,10 +508,9 @@ let%expect_test "a duplicate query echo does not swallow an in-flight Next gestu
 let%expect_test "coalesced typing before the first mount observation is never selected" =
   let t = create () in
   let tx = show t (search 1L) in
-  let query = field tx "Find in editor"
-  and replacement = field tx "Replace with" in
+  let query = field tx "Find in editor" in
+  assert (Option.is_none (field_opt tx "Replace with"));
   observe t query 1L "already typed";
-  observe t replacement 0L "";
   assert (Queue.is_empty t.edits);
   let command, complete = Queue.dequeue_exn t.searches in
   assert (
