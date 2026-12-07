@@ -84,6 +84,154 @@ fn read(
     snapshot
 }
 
+#[test]
+fn retained_document_viewport_restores_both_axes_and_clamps_to_the_new_frame() {
+    use gpui::{TestAppContext, VisualTestContext};
+    use gpuio_protocol::editor_viewport::{Offset, Snapshot};
+    use std::os::unix::net::UnixStream;
+
+    let mut app = TestAppContext::single();
+    app.update(gpui_base::init);
+    let (_reader, writer) = UnixStream::pair().unwrap();
+    let transport = Arc::new(Transport::new(writer.as_raw_fd()).unwrap());
+    let session = Rc::new(RefCell::new(Session::default()));
+    session.borrow_mut().hello(VERSION, CAPABILITIES).unwrap();
+    let id = WindowId::from_parts(0, 1).unwrap();
+    session
+        .borrow_mut()
+        .open(1, id, "Retained viewport", 600., 420.)
+        .unwrap();
+    let text = format!("{}\n", "Wide source line ".repeat(12)).repeat(100);
+    let open = |name: &str| {
+        let mut session = session.borrow_mut();
+        let available = session.editor_document_available_bytes();
+        session
+            .editor_documents
+            .open(
+                name.into(),
+                text.clone(),
+                document::Backing::Unbacked,
+                available,
+            )
+            .unwrap()
+    };
+    let original = open("original");
+    let other = open("other");
+    let (owner, cx) = app.add_window_view(|_, _| View::new(id, session.clone(), transport.clone()));
+    let root = node(0, 1);
+    let source_node = |generation| node(1, generation);
+    let apply_frame = |cx: &mut VisualTestContext, base, operations| {
+        let applied = apply(&session, id, base, operations).unwrap();
+        cx.update(|window, cx| {
+            owner.update(cx, |view, cx| {
+                view.update_editors(&applied.dirty, window, cx)
+            })
+        });
+    };
+    let mount = |generation, handle: &document::Handle, width, height| {
+        let editor = source_node(generation);
+        let mut operations = source(editor, handle).to_vec();
+        operations.extend([
+            Op::SetStyle(
+                editor,
+                vec![
+                    Style::Width(Length::Px(width)),
+                    Style::Height(Length::Px(height)),
+                ],
+            ),
+            Op::Splice(root, 0, 0, vec![editor]),
+        ]);
+        operations
+    };
+    let unmount = |generation| {
+        vec![
+            Op::Splice(root, 0, 1, vec![]),
+            Op::Remove(source_node(generation)),
+        ]
+    };
+    let command = |cx: &mut VisualTestContext, generation, command| {
+        cx.update(|window, cx| {
+            owner.update(cx, |view, cx| {
+                view.editors
+                    .get_mut(&source_node(generation))
+                    .unwrap()
+                    .command(&command, window, cx)
+            })
+        })
+    };
+    let paint = |cx: &mut VisualTestContext, generation| -> Snapshot {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let EditorResult::Viewport(Some(paint)) =
+            command(cx, generation, EditorCommand::ReadViewport)
+        else {
+            panic!("expected completed native layout for generation {generation}");
+        };
+        paint
+    };
+    let scroll_to_end = |cx: &mut VisualTestContext, generation| {
+        assert_eq!(
+            command(
+                cx,
+                generation,
+                EditorCommand::ScrollViewport(Offset { x: 1e6, y: 1e6 })
+            ),
+            EditorResult::ViewportScrollAccepted
+        );
+        paint(cx, generation)
+    };
+    let mut initial = vec![
+        Op::Create(root, Kind::Container, String::new(), None),
+        Op::SetRoot(Some(root)),
+    ];
+    initial.extend(mount(1, &original, 220., 130.));
+    apply_frame(cx, 0, initial);
+    let selection = EditorSelection { anchor: 8, head: 2 };
+    assert!(matches!(
+        command(cx, 1, EditorCommand::Select(selection.clone())),
+        EditorResult::Applied(_)
+    ));
+    paint(cx, 1);
+    let before = scroll_to_end(cx, 1);
+    assert!(before.offset.x > 100. && before.offset.y > 100.);
+    assert!(before.first_buffer_line > 20);
+    apply_frame(cx, 1, unmount(1));
+    assert_eq!(
+        session.borrow().editor_documents.attachment(&original),
+        Ok(None)
+    );
+
+    apply_frame(cx, 2, mount(2, &other, 220., 130.));
+    assert_eq!(paint(cx, 2).offset, Offset { x: 0., y: 0. });
+    apply_frame(cx, 3, unmount(2));
+
+    apply_frame(cx, 4, mount(3, &original, 220., 130.));
+    // Retiring the new placement before its first paint preserves the seed.
+    apply_frame(cx, 5, unmount(3));
+    apply_frame(cx, 6, mount(4, &original, 220., 130.));
+    let restored = paint(cx, 4);
+    assert_eq!(restored.offset, before.offset);
+    assert_eq!(restored.first_buffer_line, before.first_buffer_line);
+    assert!(matches!(
+        command(cx, 4, EditorCommand::Focus),
+        EditorResult::Applied(_)
+    ));
+    assert_eq!(paint(cx, 4).offset, before.offset);
+    let EditorResult::Applied(snapshot) = command(cx, 4, EditorCommand::ReadSnapshot) else {
+        panic!("expected the restored native snapshot");
+    };
+    assert_eq!(snapshot.selection, selection);
+    assert_eq!(snapshot.text, text);
+    assert_eq!(snapshot.revision, 0);
+
+    apply_frame(cx, 7, unmount(4));
+    apply_frame(cx, 8, mount(5, &original, 460., 300.));
+    let resized = paint(cx, 5);
+    assert!(resized.width > before.width && resized.height > before.height);
+    assert!(0. < resized.offset.x && resized.offset.x < before.offset.x);
+    assert!(0. < resized.offset.y && resized.offset.y < before.offset.y);
+    assert_eq!(resized.offset, scroll_to_end(cx, 5).offset);
+}
+
 fn target(snapshot: &document::Snapshot) -> document::Target {
     document::Target {
         document: snapshot.guard.document.clone(),

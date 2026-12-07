@@ -732,6 +732,7 @@ pub(super) struct Instance {
     accessibility: Option<Arc<gpuio_protocol::accessibility::Config>>,
     route: Rc<Route>,
     document: Option<Arc<gpuio_protocol::editor_document::Handle>>,
+    initial_document_viewport: Option<(i64, gpui::Point<gpui::Pixels>)>,
     _subscriptions: Vec<Subscription>,
     combobox: Option<Rc<RefCell<super::combobox::State>>>,
 }
@@ -790,6 +791,7 @@ impl Instance {
         });
         let combobox = (node.kind == Kind::Combobox)
             .then(|| Rc::new(RefCell::new(super::combobox::State::default())));
+        let mut initial_document_viewport = None;
         let (state, subscriptions) = if matches!(node.kind, Kind::Input | Kind::Combobox) {
             let entity = cx.new(|cx| {
                 InputState::new(window, cx)
@@ -830,6 +832,9 @@ impl Instance {
                     )
                     .expect("validated retained editor attachment")
             });
+            initial_document_viewport = seed
+                .as_ref()
+                .and_then(|seed| seed.viewport.map(|offset| (seed.revision, offset)));
             let entity = cx.new(|cx| {
                 let mut state = EditorState::new(window, cx)
                     .soft_wrap(false)
@@ -857,6 +862,9 @@ impl Instance {
                             std::mem::take(&mut seed.lexical),
                         )
                         .expect("lexical ranges validated against the source draft");
+                    if let Some(offset) = seed.viewport {
+                        state.set_scroll_offset(offset, cx);
+                    }
                 }
                 state
             });
@@ -911,6 +919,7 @@ impl Instance {
             accessibility: node.accessibility.clone(),
             route,
             document: node.editor_document.clone(),
+            initial_document_viewport,
             _subscriptions: subscriptions,
             combobox,
         };
@@ -1212,6 +1221,7 @@ impl Instance {
                 head: range.end as i64,
             }),
             lexical: Vec::new(),
+            viewport: None,
         }
     }
 
@@ -1345,6 +1355,13 @@ impl Instance {
         } else {
             Vec::new()
         };
+        // A view can detach again before its first paint. Retain its seed when
+        // the committed source revision is still the one that supplied it.
+        let viewport = state.layout_scroll_offset().or_else(|| {
+            self.initial_document_viewport
+                .filter(|(initial_revision, _)| *initial_revision == revision)
+                .map(|(_, offset)| offset)
+        });
         let committed = crate::editor_document_store::Draft {
             revision,
             text: text.into(),
@@ -1354,6 +1371,7 @@ impl Instance {
             },
             composition: None,
             lexical,
+            viewport,
         };
         let (progress, assistance) = self
             .route
