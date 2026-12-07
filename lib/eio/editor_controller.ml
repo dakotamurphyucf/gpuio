@@ -137,9 +137,9 @@ let observe_search_reply t ~expected snapshot =
   t.observe (Search_reply (expected, snapshot))
 ;;
 
-let send t snapshot command =
+let observe_completion t snapshot result =
   let open Bonsai.Effect.Let_syntax in
-  let%bind result = t.command snapshot command in
+  let%bind result = result in
   let%map () =
     match result with
     | Ok next -> t.observe (Reply (snapshot, next))
@@ -147,6 +147,8 @@ let send t snapshot command =
   in
   result
 ;;
+
+let send t snapshot command = observe_completion t snapshot (t.command snapshot command)
 
 let command t command =
   match t.snapshot with
@@ -161,17 +163,20 @@ let replace t ?if_revision ~selection ~undo text =
   command t (Replace { text; selection; undo; if_revision })
 ;;
 
-let replace_if_unchanged t expected ~selection ~undo text =
+let with_observed_editor t expected ~f =
   match t.snapshot with
   | None -> Bonsai.Effect.return (Error Input.Command_error.Not_mounted)
   | Some current when not (same_lease current expected) ->
     Bonsai.Effect.return (Error Input.Command_error.Stale_editor)
-  | Some _ ->
-    send
-      t
+  | Some _ -> observe_completion t expected (f ())
+;;
+
+let replace_if_unchanged t expected ~selection ~undo text =
+  with_observed_editor t expected ~f:(fun () ->
+    t.command
       expected
       (Replace
-         { text; selection; undo; if_revision = Some (Input.Snapshot.revision expected) })
+         { text; selection; undo; if_revision = Some (Input.Snapshot.revision expected) }))
 ;;
 
 let%expect_test "search metadata cannot replace text or cross an editor lease" =

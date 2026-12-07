@@ -256,6 +256,13 @@ module Command = struct
   [@@deriving equal, sexp_of]
 end
 
+module Focus_requirement = struct
+  type t =
+    | Allow_unfocused
+    | Require_focused
+  [@@deriving equal, sexp_of]
+end
+
 module Command_error = struct
   type t =
     | Not_mounted
@@ -272,6 +279,7 @@ module Command_error = struct
     | Search_unavailable
     | Stale_search
     | Not_editable
+    | Stale_selection
   [@@deriving equal, sexp_of]
 end
 
@@ -378,27 +386,52 @@ module Expert = struct
       ~focused:t.focused
   ;;
 
+  let selection_policy_to_wire
+    : Selection_policy.t -> Gpuio_protocol.Wire.Editor.Selection_policy.t
+    = function
+    | Start -> Start
+    | End -> End
+    | Preserve -> Preserve
+    | Select range -> Select (selection_to_wire range)
+  ;;
+
+  let undo_policy_to_wire : Undo_policy.t -> Gpuio_protocol.Wire.Editor.Undo_policy.t =
+    function
+    | Record -> Record
+    | Reset -> Reset
+  ;;
+
   let command_to_wire : Command.t -> Gpuio_protocol.Wire.Editor.Command.t = function
     | Replace { text; selection; undo; if_revision } ->
-      let selection : Gpuio_protocol.Wire.Editor.Selection_policy.t =
-        match selection with
-        | Start -> Start
-        | End -> End
-        | Preserve -> Preserve
-        | Select range -> Select (selection_to_wire range)
-      in
-      let undo : Gpuio_protocol.Wire.Editor.Undo_policy.t =
-        match undo with
-        | Record -> Record
-        | Reset -> Reset
-      in
-      Replace (text, selection, undo, Option.map if_revision ~f:Revision.to_int64)
+      Replace
+        ( text
+        , selection_policy_to_wire selection
+        , undo_policy_to_wire undo
+        , Option.map if_revision ~f:Revision.to_int64 )
     | Select range -> Select (selection_to_wire range)
     | Focus -> Focus
     | Undo -> Undo
     | Redo -> Redo
     | Submit -> Submit
     | Read_snapshot -> Read_snapshot
+  ;;
+
+  let replace_at_selection_to_wire expected ~focus ~selection ~undo text
+    : Gpuio_protocol.Wire.Editor.Command.t
+    =
+    let require_focus =
+      match (focus : Focus_requirement.t) with
+      | Allow_unfocused -> false
+      | Require_focused -> true
+    in
+    Replace_at_selection
+      ( text
+      , selection_policy_to_wire selection
+      , undo_policy_to_wire undo
+      , { revision = Revision.to_int64 (Snapshot.revision expected)
+        ; selection = selection_to_wire (Snapshot.selection expected)
+        ; require_focus
+        } )
   ;;
 
   let error_of_wire : Gpuio_protocol.Wire.Editor.Error.t -> Command_error.t = function
@@ -416,5 +449,6 @@ module Expert = struct
     | Search_unavailable -> Search_unavailable
     | Stale_search -> Stale_search
     | Not_editable -> Not_editable
+    | Stale_selection -> Stale_selection
   ;;
 end

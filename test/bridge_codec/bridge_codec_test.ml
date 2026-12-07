@@ -132,3 +132,52 @@ let%expect_test "source editor retains its tag across the current exact bridge h
     true
     false |}]
 ;;
+
+let%expect_test "observed editor replacement and old replacement have distinct wire tags" =
+  Eio_main.run (fun env ->
+    let cwd = Eio.Stdenv.cwd env in
+    let compare_bytes file encoded =
+      Expect_test_helpers_core.require_equal
+        [%here]
+        (module String)
+        (load_hex Eio.Path.(cwd / file))
+        encoded
+    in
+    let destination : Wire.Editor.Selection_policy.t =
+      Select { anchor = 4L; head = 4L }
+    in
+    let commands : (string * Wire.Editor.Command.t) list =
+      [ ( "editor-replace-observed.hex"
+        , Replace_at_selection
+            ( "Task"
+            , destination
+            , Record
+            , { revision = 3L
+              ; selection = { anchor = 2L; head = 0L }
+              ; require_focus = true
+              } ) )
+      ; "editor-replace-legacy.hex", Replace ("Task", destination, Record, Some 3L)
+      ]
+    in
+    List.iter commands ~f:(fun (file, command) ->
+      Wire.Message.encode (Editor_command (7L, window, child, command))
+      |> Or_error.ok_exn
+      |> compare_bytes file);
+    let _, guarded = List.hd_exn commands in
+    Expect_test_helpers_core.require
+      [%here]
+      (Or_error.is_error
+         (Wire.Message.encode (Editor_command (0L, window, child, guarded))));
+    let result : Wire.Event.t =
+      Editor_result (7L, window, child, Failed Stale_selection)
+    in
+    let result_bytes = load_hex Eio.Path.(cwd / "editor-replace-stale-selection.hex") in
+    let decoded = Wire.Event.decode result_bytes |> Or_error.ok_exn in
+    Expect_test_helpers_core.require
+      [%here]
+      (List.equal Wire.Event.equal [ result ] decoded);
+    Bin_prot.Utils.bin_dump [%bin_writer: Wire.Event.t list] [ result ]
+    |> Bigstring.to_string
+    |> compare_bytes "editor-replace-stale-selection.hex");
+  [%expect {| |}]
+;;

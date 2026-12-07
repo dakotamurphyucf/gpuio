@@ -69,3 +69,15 @@ val replace_if_unchanged
   -> string
   -> (Gpuio.Text_input.Snapshot.t, Gpuio.Text_input.Command_error.t) Result.t
        Bonsai.Effect.t
+
+(** Check the observed lease and publish a successful reply through the same
+    monotonic observation path used by other native commands. *)
+val with_observed_editor
+  :  t
+  -> Gpuio.Text_input.Snapshot.t
+  -> f:
+       (unit
+        -> (Gpuio.Text_input.Snapshot.t, Gpuio.Text_input.Command_error.t) Result.t
+             Bonsai.Effect.t)
+  -> (Gpuio.Text_input.Snapshot.t, Gpuio.Text_input.Command_error.t) Result.t
+       Bonsai.Effect.t

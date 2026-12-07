@@ -35,6 +35,10 @@ mod search_tests;
 #[path = "editor_search_command_test.rs"]
 mod search_command_tests;
 
+#[cfg(all(test, feature = "native-image-tests"))]
+#[path = "editor_replacement_test.rs"]
+mod replacement_tests;
+
 #[path = "editor_search.rs"]
 mod search;
 
@@ -571,6 +575,62 @@ fn configure<M: InputModeKind>(
     }));
 }
 
+fn valid_selection(selection: &EditorSelection, text: &str) -> Option<(usize, usize)> {
+    usize::try_from(selection.anchor)
+        .ok()
+        .filter(|offset| text.is_char_boundary(*offset))
+        .zip(
+            usize::try_from(selection.head)
+                .ok()
+                .filter(|offset| text.is_char_boundary(*offset)),
+        )
+}
+
+fn replace<M: InputModeKind>(
+    state: &mut InputBaseState<M>,
+    replacement: (&str, &EditorSelectionPolicy, EditorUndoPolicy),
+    single_line: bool,
+    window: &mut Window,
+    cx: &mut Context<InputBaseState<M>>,
+) -> Result<(), EditorError> {
+    let (text, selection, undo) = replacement;
+    if text.len() > MAX_TEXT_BYTES || state.bridge_revision() == i64::MAX {
+        return Err(EditorError::LimitExceeded);
+    }
+    if text.contains('\0') || (single_line && text.contains(['\n', '\r'])) {
+        return Err(EditorError::InvalidText);
+    }
+    if !state.bridge_accepts_exact_text(text) {
+        return Err(EditorError::InvalidText);
+    }
+    let (anchor, head) = match selection {
+        EditorSelectionPolicy::Start => (0, 0),
+        EditorSelectionPolicy::End => (text.len(), text.len()),
+        EditorSelectionPolicy::Preserve => {
+            let (anchor, head) = state.bridge_selection();
+            let clip = |offset: usize| {
+                let mut offset = offset.min(text.len());
+                while !text.is_char_boundary(offset) {
+                    offset -= 1;
+                }
+                offset
+            };
+            (clip(anchor), clip(head))
+        }
+        EditorSelectionPolicy::Select(selection) => {
+            valid_selection(selection, text).ok_or(EditorError::InvalidSelection)?
+        }
+    };
+    state.bridge_replace_all(
+        text.to_owned().into(),
+        (anchor, head),
+        matches!(undo, EditorUndoPolicy::Record),
+        window,
+        cx,
+    );
+    Ok(())
+}
+
 pub(super) fn apply<M: InputModeKind>(
     state: &mut InputBaseState<M>,
     command: &EditorCommand,
@@ -583,55 +643,28 @@ pub(super) fn apply<M: InputModeKind>(
     {
         return Err(EditorError::Composing);
     }
-    let valid_selection = |selection: &EditorSelection, text: &str| {
-        usize::try_from(selection.anchor)
-            .ok()
-            .filter(|offset| text.is_char_boundary(*offset))
-            .zip(
-                usize::try_from(selection.head)
-                    .ok()
-                    .filter(|offset| text.is_char_boundary(*offset)),
-            )
-    };
     match command {
         EditorCommand::Replace(text, selection, undo, expected) => {
             if expected.is_some_and(|expected| expected != state.bridge_revision()) {
                 return Err(EditorError::StaleRevision);
             }
-            if text.len() > MAX_TEXT_BYTES || state.bridge_revision() == i64::MAX {
-                return Err(EditorError::LimitExceeded);
+            replace(state, (text, selection, *undo), single_line, window, cx)?;
+        }
+        EditorCommand::ReplaceAtSelection(text, selection, undo, expected) => {
+            if expected.require_focus
+                && (!window.is_window_active() || !state.focus_handle(cx).is_focused(window))
+            {
+                return Err(EditorError::FocusBlocked);
             }
-            if text.contains('\0') || (single_line && text.contains(['\n', '\r'])) {
-                return Err(EditorError::InvalidText);
+            if expected.revision != state.bridge_revision() {
+                return Err(EditorError::StaleRevision);
             }
-            if !state.bridge_accepts_exact_text(text) {
-                return Err(EditorError::InvalidText);
+            let (anchor, head) = state.bridge_selection();
+            if (anchor as i64, head as i64) != (expected.selection.anchor, expected.selection.head)
+            {
+                return Err(EditorError::StaleSelection);
             }
-            let (anchor, head) = match selection {
-                EditorSelectionPolicy::Start => (0, 0),
-                EditorSelectionPolicy::End => (text.len(), text.len()),
-                EditorSelectionPolicy::Preserve => {
-                    let (anchor, head) = state.bridge_selection();
-                    let clip = |offset: usize| {
-                        let mut offset = offset.min(text.len());
-                        while !text.is_char_boundary(offset) {
-                            offset -= 1;
-                        }
-                        offset
-                    };
-                    (clip(anchor), clip(head))
-                }
-                EditorSelectionPolicy::Select(selection) => {
-                    valid_selection(selection, text).ok_or(EditorError::InvalidSelection)?
-                }
-            };
-            state.bridge_replace_all(
-                text.clone().into(),
-                (anchor, head),
-                matches!(undo, EditorUndoPolicy::Record),
-                window,
-                cx,
-            );
+            replace(state, (text, selection, *undo), single_line, window, cx)?;
         }
         EditorCommand::Select(selection) => {
             let text = state.value();
@@ -1515,8 +1548,17 @@ impl Instance {
         {
             return EditorResult::Failed(EditorError::StaleEditor);
         }
-        if self.document.is_some() && matches!(command, EditorCommand::Replace(..)) {
+        let replacing = matches!(
+            command,
+            EditorCommand::Replace(..) | EditorCommand::ReplaceAtSelection(..)
+        );
+        if self.document.is_some() && replacing {
             return EditorResult::Failed(EditorError::NotEditable);
+        }
+        if matches!(command, EditorCommand::ReplaceAtSelection(_, _, _, expected) if expected.require_focus)
+            && !self.route.gate.borrow().eligible(self.route.node)
+        {
+            return EditorResult::Failed(EditorError::FocusBlocked);
         }
         if matches!(command, EditorCommand::Focus | EditorCommand::Submit)
             && (!self.route.gate.borrow().allows(self.route.node)
@@ -1601,9 +1643,7 @@ impl Instance {
         };
         match result {
             Ok(snapshot) => {
-                if matches!(command, EditorCommand::Replace(..))
-                    && let Some(combo) = &self.combobox
-                {
+                if replacing && let Some(combo) = &self.combobox {
                     combo.borrow_mut().replaced(&snapshot.text);
                 }
                 self.route

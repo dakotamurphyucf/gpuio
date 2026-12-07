@@ -1303,33 +1303,50 @@ module Window = struct
       request_editor_at t (editor_target snapshot) ?invalid_text command
     ;;
 
+    let invalid_editor_text text : Wire.Editor.Error.t option =
+      if String.length text > Input.max_text_bytes
+      then Some Limit_exceeded
+      else if Result.is_error (Input.validate_text ~mode:Multiline text)
+      then Some Invalid_text
+      else None
+    ;;
+
+    let editor_snapshot_command t target ?invalid_text command =
+      Bonsai.Effect.map (request_editor_at t target ?invalid_text command) ~f:(function
+        | Failed error -> Error (Input.Expert.error_of_wire error)
+        | Applied value ->
+          Input.Expert.snapshot_of_wire ~window:t.id ~node:target.node value
+          |> Result.map_error ~f:(fun _ -> Input.Command_error.Native_failure)
+        | Content_hint_status _
+        | Viewport _
+        | Viewport_scroll_accepted
+        | Search_observed _
+        | Search_replaced _
+        | Range_bounds _ -> Error Input.Command_error.Native_failure)
+    ;;
+
     let editor_command_at t target command =
-      let invalid_text : Wire.Editor.Error.t option =
+      let invalid_text =
         match command with
-        | Input.Command.Replace { text; _ } ->
-          if String.length text > Input.max_text_bytes
-          then Some Limit_exceeded
-          else if Result.is_error (Input.validate_text ~mode:Multiline text)
-          then Some Invalid_text
-          else None
+        | Input.Command.Replace { text; _ } -> invalid_editor_text text
         | Select _ | Focus | Undo | Redo | Submit | Read_snapshot -> None
       in
-      Bonsai.Effect.map
-        (request_editor_at t target ?invalid_text (Input.Expert.command_to_wire command))
-        ~f:(function
-          | Failed error -> Error (Input.Expert.error_of_wire error)
-          | Applied value ->
-            Input.Expert.snapshot_of_wire ~window:t.id ~node:target.node value
-            |> Result.map_error ~f:(fun _ -> Input.Command_error.Native_failure)
-          | Content_hint_status _
-          | Viewport _
-          | Viewport_scroll_accepted
-          | Search_observed _
-          | Search_replaced _
-          | Range_bounds _ -> Error Input.Command_error.Native_failure)
+      editor_snapshot_command
+        t
+        target
+        ?invalid_text
+        (Input.Expert.command_to_wire command)
     ;;
 
     let editor_command t snapshot = editor_command_at t (editor_target snapshot)
+
+    let editor_replace_at_selection t snapshot ~focus ~selection ~undo text =
+      editor_snapshot_command
+        t
+        (editor_target snapshot)
+        ?invalid_text:(invalid_editor_text text)
+        (Input.Expert.replace_at_selection_to_wire snapshot ~focus ~selection ~undo text)
+    ;;
 
     let retained_editor_command t ~controller attachment command =
       Bonsai.Effect.map

@@ -1804,22 +1804,29 @@ impl Decoder<'_> {
         })
     }
 
+    fn editor_replacement(
+        &mut self,
+    ) -> Result<(String, EditorSelectionPolicy, EditorUndoPolicy), DecodeError> {
+        let text = self.text()?;
+        let selection = match self.tag()? {
+            0 => EditorSelectionPolicy::Start,
+            1 => EditorSelectionPolicy::End,
+            2 => EditorSelectionPolicy::Preserve,
+            3 => EditorSelectionPolicy::Select(self.editor_selection()?),
+            _ => return Err(DecodeError::Malformed),
+        };
+        let undo = match self.tag()? {
+            0 => EditorUndoPolicy::Record,
+            1 => EditorUndoPolicy::Reset,
+            _ => return Err(DecodeError::Malformed),
+        };
+        Ok((text, selection, undo))
+    }
+
     fn editor_command(&mut self) -> Result<EditorCommand, DecodeError> {
         Ok(match self.tag()? {
             0 => {
-                let text = self.text()?;
-                let selection = match self.tag()? {
-                    0 => EditorSelectionPolicy::Start,
-                    1 => EditorSelectionPolicy::End,
-                    2 => EditorSelectionPolicy::Preserve,
-                    3 => EditorSelectionPolicy::Select(self.editor_selection()?),
-                    _ => return Err(DecodeError::Malformed),
-                };
-                let undo = match self.tag()? {
-                    0 => EditorUndoPolicy::Record,
-                    1 => EditorUndoPolicy::Reset,
-                    _ => return Err(DecodeError::Malformed),
-                };
+                let (text, selection, undo) = self.editor_replacement()?;
                 let revision = self.option(Self::int)?;
                 if revision.is_some_and(|revision| revision < 0) {
                     return Err(DecodeError::Malformed);
@@ -1851,6 +1858,19 @@ impl Decoder<'_> {
                     return Err(DecodeError::Malformed);
                 }
                 EditorCommand::ReadRangeBounds(revision, self.editor_selection()?)
+            }
+            12 => {
+                let (text, selection, undo) = self.editor_replacement()?;
+                let revision = self.int()?;
+                if revision < 0 {
+                    return Err(DecodeError::Malformed);
+                }
+                let expected = EditorObservedSelection {
+                    revision,
+                    selection: self.editor_selection()?,
+                    require_focus: self.boolean()?,
+                };
+                EditorCommand::ReplaceAtSelection(text, selection, undo, expected)
             }
             _ => return Err(DecodeError::Malformed),
         })
@@ -1953,7 +1973,16 @@ pub fn decode(bytes: &[u8]) -> Result<Message, DecodeError> {
         }),
         4 => Message::RequestFrame(d.int()?, d.window()?),
         5 => Message::Shutdown,
-        6 => Message::EditorCommand(d.int()?, d.window()?, d.node()?, d.editor_command()?),
+        6 => {
+            let correlation = d.int()?;
+            let window = d.window()?;
+            let node = d.node()?;
+            let command = d.editor_command()?;
+            if correlation <= 0 && matches!(command, EditorCommand::ReplaceAtSelection(..)) {
+                return Err(DecodeError::Malformed);
+            }
+            Message::EditorCommand(correlation, window, node, command)
+        }
         7 => {
             let correlation = d.int()?;
             if correlation <= 0 {

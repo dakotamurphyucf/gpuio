@@ -42,7 +42,7 @@ type t =
 
 let error_message = function
   | Input.Command_error.Composing -> "Finish composing text before using this action."
-  | Stale_search | Stale_revision ->
+  | Stale_search | Stale_revision | Stale_selection ->
     "Search changed. Review the current match and try again."
   | Limit_exceeded -> "The replacement would exceed the editor's size limit."
   | Invalid_text -> "This text is not allowed by the editor's input rules."
