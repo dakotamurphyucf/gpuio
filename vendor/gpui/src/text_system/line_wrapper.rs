@@ -65,17 +65,9 @@ impl LineWrapper {
                             continue;
                         }
 
-                        if Self::is_word_char(c) {
-                            if prev_c == ' ' && c != ' ' && first_non_whitespace_ix.is_some() {
-                                last_candidate_ix = ix;
-                                last_candidate_width = width;
-                            }
-                        } else {
-                            // CJK may not be space separated, e.g.: `Hello world你好世界`
-                            if c != ' ' && first_non_whitespace_ix.is_some() {
-                                last_candidate_ix = ix;
-                                last_candidate_width = width;
-                            }
+                        if first_non_whitespace_ix.is_some() && Self::can_wrap_before(prev_c, c) {
+                            last_candidate_ix = ix;
+                            last_candidate_width = width;
                         }
 
                         if c != ' ' && first_non_whitespace_ix.is_none() {
@@ -377,12 +369,7 @@ impl LineWrapper {
 
             let char_width = self.width_for_char(c);
 
-            if Self::is_word_char(c) {
-                if prev_c == ' ' && first_non_whitespace_ix.is_some() {
-                    last_candidate_ix = ix;
-                    last_candidate_width = width;
-                }
-            } else if c != ' ' && first_non_whitespace_ix.is_some() {
+            if first_non_whitespace_ix.is_some() && Self::can_wrap_before(prev_c, c) {
                 last_candidate_ix = ix;
                 last_candidate_width = width;
             }
@@ -443,6 +430,14 @@ impl LineWrapper {
 
         // Text fits within max_lines without truncation.
         (text, Cow::Borrowed(runs))
+    }
+
+    /// Prefer a break at the start of a word or before a breakable character.
+    /// A thin arrow in a type signature stays together when it fits on a line.
+    pub(crate) fn can_wrap_before(previous: char, current: char) -> bool {
+        current != ' '
+            && (previous == ' '
+                || (!Self::is_word_char(current) && (previous, current) != ('-', '>')))
     }
 
     /// Any character in this list should be treated as a word character,
@@ -1119,6 +1114,29 @@ mod tests {
         // Runs res: Run0 { string: abcd, len: 4, ... }, Run1 { string: efgh, len:
         // 4, ... }, Run2 { string: …, len: 3, ... }
         perform_test("abcdefgh…", &[4, 4, 4], &[4, 4, 3]);
+    }
+
+    #[test]
+    fn type_arrows_stay_together_across_fragment_boundaries() {
+        let mut wrapper = build_wrapper();
+        let text = "fun('a) -> task<'b> -> unit";
+        let arrow_tips = text
+            .match_indices("->")
+            .map(|(i, _)| i + 1)
+            .collect::<Vec<_>>();
+        let fragments = [
+            LineFragment::text("fun('a) -"),
+            LineFragment::text("> task<'b> -> unit"),
+        ];
+
+        for width in 40..240 {
+            for boundary in wrapper.wrap_line(&fragments, px(width as f32)) {
+                assert!(
+                    !arrow_tips.contains(&boundary.ix),
+                    "split an arrow at width {width}"
+                );
+            }
+        }
     }
 
     #[test]
