@@ -165,6 +165,13 @@ module Command : sig
   [@@deriving equal, sexp_of]
 end
 
+module Focus_requirement : sig
+  type t =
+    | Allow_unfocused
+    | Require_focused
+  [@@deriving equal, sexp_of]
+end
+
 module Command_error : sig
   type t =
     | Not_mounted
@@ -181,6 +188,7 @@ module Command_error : sig
     | Search_unavailable
     | Stale_search
     | Not_editable
+    | Stale_selection
   [@@deriving equal, sexp_of]
 end
 
@@ -245,5 +253,20 @@ module Expert : sig
     -> Snapshot.t Or_error.t
 
   val command_to_wire : Command.t -> Gpuio_protocol.Wire.Editor.Command.t
+
+  val replace_at_selection_to_wire
+    :  Snapshot.t
+    -> focus:Focus_requirement.t
+    -> selection:Selection_policy.t
+    -> undo:Undo_policy.t
+    -> string
+    -> Gpuio_protocol.Wire.Editor.Command.t
+
+  val select_at_selection_to_wire
+    :  Snapshot.t
+    -> focus:Focus_requirement.t
+    -> selection:Selection.t
+    -> Gpuio_protocol.Wire.Editor.Command.t
+
   val error_of_wire : Gpuio_protocol.Wire.Editor.Error.t -> Command_error.t
 end

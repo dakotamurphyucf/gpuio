@@ -79,6 +79,41 @@ val replace_if_unchanged
   -> (Gpuio.Text_input.Snapshot.t, Gpuio.Text_input.Command_error.t) Result.t
        Bonsai.Effect.t
 
+(** Replace text only if [expected] still identifies the native editor lease,
+    edit revision and exact directed UTF-8 byte selection. A collapsed selection
+    is a caret. Native execution compares the selection and absence of marked
+    text before changing the text, selection or undo history. An otherwise live
+    selection with a different anchor or head returns [Stale_selection].
+
+    [Require_focused] also requires the editor to retain input focus in the
+    active window and remain eligible for focus. [Allow_unfocused] supports a
+    guarded programmatic edit. Neither policy changes focus. A stale lease,
+    revision, active composition or blocked focus leaves the draft and undo
+    intact. *)
+val replace_if_selection_unchanged
+  :  t
+  -> Gpuio.Text_input.Snapshot.t
+  -> focus:Gpuio.Text_input.Focus_requirement.t
+  -> selection:Gpuio.Text_input.Selection_policy.t
+  -> undo:Gpuio.Text_input.Undo_policy.t
+  -> string
+  -> (Gpuio.Text_input.Snapshot.t, Gpuio.Text_input.Command_error.t) Result.t
+       Bonsai.Effect.t
+
+(** Move only the selection if [expected] still identifies the native lease,
+    edit revision and directed selection, and there is no marked text. The
+    [focus] requirement is the same as for [replace_if_selection_unchanged].
+    Success preserves text, revision and undo/redo history. Rejections preserve
+    the current editor state. Only the matching bridge epoch supports this
+    operation. *)
+val select_if_selection_unchanged
+  :  t
+  -> Gpuio.Text_input.Snapshot.t
+  -> focus:Gpuio.Text_input.Focus_requirement.t
+  -> selection:Gpuio.Text_input.Selection.t
+  -> (Gpuio.Text_input.Snapshot.t, Gpuio.Text_input.Command_error.t) Result.t
+       Bonsai.Effect.t
+
 (** Clear exactly the lease/revision submitted. Later typing, including typing
     and deleting back to the same text, causes [Stale_revision]. A replacement
     editor causes [Stale_editor]. The clear is recorded in native undo history. *)

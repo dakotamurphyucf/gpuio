@@ -155,6 +155,24 @@ module Window : sig
       -> (Gpuio.Text_input.Snapshot.t, Gpuio.Text_input.Command_error.t) Result.t
            Bonsai.Effect.t
 
+    val editor_replace_at_selection
+      :  t
+      -> Gpuio.Text_input.Snapshot.t
+      -> focus:Gpuio.Text_input.Focus_requirement.t
+      -> selection:Gpuio.Text_input.Selection_policy.t
+      -> undo:Gpuio.Text_input.Undo_policy.t
+      -> string
+      -> (Gpuio.Text_input.Snapshot.t, Gpuio.Text_input.Command_error.t) Result.t
+           Bonsai.Effect.t
+
+    val editor_select_at_selection
+      :  t
+      -> Gpuio.Text_input.Snapshot.t
+      -> focus:Gpuio.Text_input.Focus_requirement.t
+      -> selection:Gpuio.Text_input.Selection.t
+      -> (Gpuio.Text_input.Snapshot.t, Gpuio.Text_input.Command_error.t) Result.t
+           Bonsai.Effect.t
+
     (** These commands accept only the exact retained controller and attachment
         in the acknowledged tree. Native dispatch rechecks the node generation. *)
     val retained_editor_command

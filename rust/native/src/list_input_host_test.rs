@@ -92,6 +92,18 @@ fn setup(
     Arc<Transport>,
     UnixStream,
 ) {
+    setup_with_query(app, query_first, Kind::Input)
+}
+fn setup_with_query(
+    app: &mut TestAppContext,
+    query_first: bool,
+    query_kind: Kind,
+) -> (
+    Entity<View>,
+    &mut VisualTestContext,
+    Arc<Transport>,
+    UnixStream,
+) {
     app.update(gpui_base::init);
     let (reader, writer) = UnixStream::pair().unwrap();
     let transport = Arc::new(Transport::new(writer.as_raw_fd()).unwrap());
@@ -105,6 +117,11 @@ fn setup(
         app.add_window_view(|_, _| View::new(w(), session.clone(), transport.clone()));
     cx.update(|window, _| window.activate_window());
     cx.simulate_a11y_active(true);
+    let (value, label, submit_on_enter, height) = if query_kind == Kind::Textarea {
+        ("first line\nsecond line", "ChatML expression", true, 70.)
+    } else {
+        ("Find", "Search", false, 36.)
+    };
     let mut ops = vec![
         Op::Create(n(0), Kind::Container, "".into(), None),
         Op::SetStyle(
@@ -117,9 +134,15 @@ fn setup(
                 ]),
             ],
         ),
-        Op::Create(n(1), Kind::Input, "Find".into(), Some(handler(1))),
-        Op::SetEditor(n(1), editor("Search")),
-        Op::SetStyle(n(1), size_style(300., 36.)),
+        Op::Create(n(1), query_kind, value.into(), Some(handler(1))),
+        Op::SetEditor(
+            n(1),
+            EditorConfig {
+                submit_on_enter,
+                ..editor(label)
+            },
+        ),
+        Op::SetStyle(n(1), size_style(300., height)),
         Op::Create(n(2), Kind::VirtualList, "".into(), Some(handler(2))),
         Op::SetListConfig(
             n(2),
@@ -385,6 +408,171 @@ fn query_editor_keeps_caret_and_composition_while_list_handles_its_navigation() 
     draw(cx);
     assert_eq!(requests(&transport), vec![Request::Cancel]);
 }
+#[test]
+fn multiline_query_keeps_editor_keys_and_routes_completion_while_focused() {
+    let mut app = TestAppContext::single();
+    let (owner, cx, transport, _reader) = setup_with_query(&mut app, true, Kind::Textarea);
+    apply(
+        &owner,
+        cx,
+        vec![
+            Op::Create(n(9), Kind::CommandScope, "".into(), Some(handler(9))),
+            Op::SetCommands(
+                n(9),
+                vec![CommandConfig {
+                    id: "accept-suggestion".into(),
+                    generation: 1,
+                    label: "Accept suggestion".into(),
+                    enabled: true,
+                    checked: None,
+                    shortcuts: vec![Shortcut {
+                        key: "tab".into(),
+                        modifiers: vec![],
+                        priority: ShortcutPriority::Override,
+                        text_input: ShortcutTextInput::Always,
+                        during_composition: false,
+                    }],
+                    target: CommandTarget::Callback,
+                }],
+            ),
+            Op::Splice(n(9), 0, 0, vec![n(0)]),
+            Op::SetRoot(Some(n(9))),
+        ],
+    );
+    focus(&owner, cx, n(1));
+    let text = "first line\nsecond line";
+    let set_end = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            owner.update(cx, |view, cx| {
+                let editor = view.editors.get_mut(&n(1)).unwrap();
+                let end = text.len() as i64;
+                assert!(matches!(
+                    editor.command(
+                        &EditorCommand::Select(EditorSelection {
+                            anchor: end,
+                            head: end
+                        }),
+                        window,
+                        cx,
+                    ),
+                    EditorResult::Applied(_)
+                ));
+            });
+        });
+        draw(cx);
+    };
+    set_end(cx);
+    assert_eq!(
+        ax(cx, "ChatML expression").1.role(),
+        gpui::accesskit::Role::MultilineTextInput
+    );
+    assert_eq!(ax_focus(cx), "First");
+    transport.mailbox.lock().unwrap().drain(256);
+
+    cx.simulate_keystrokes("up down enter tab");
+    draw(cx);
+    let events = transport.mailbox.lock().unwrap().drain(256);
+    let commands: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::ListInput(..)
+                    | Event::CommandInvoked(..)
+                    | Event::EditorEvent(_, _, _, _, EditorEventKind::Submitted, _)
+            )
+        })
+        .collect();
+    assert!(
+        matches!(commands.as_slice(), [
+        Event::ListInput(_, _, _, _, _, Request::Navigate(Navigation::Previous, None)),
+        Event::ListInput(_, _, _, _, _, Request::Navigate(Navigation::Next, None)),
+        Event::ListInput(_, _, _, _, _, Request::ConfirmActive(Confirmation::Primary)),
+        Event::CommandInvoked(_, _, _, _, id, _, _),
+    ] if id == "accept-suggestion"),
+        "{commands:?}"
+    );
+    assert_eq!(ax_focus(cx), "First");
+
+    cx.simulate_keystrokes("shift-up");
+    draw(cx);
+    assert!(requests(&transport).is_empty());
+    let previous_head = cx.update(|window, cx| {
+        owner.update(cx, |view, cx| {
+            let snapshot = view.editors[&n(1)].snapshot(window, cx);
+            assert!(snapshot.focused);
+            assert_eq!(snapshot.text, text);
+            assert_eq!(snapshot.selection.anchor, text.len() as i64);
+            assert!(snapshot.selection.head < snapshot.selection.anchor);
+            snapshot.selection.head
+        })
+    });
+    cx.simulate_keystrokes("shift-down");
+    draw(cx);
+    assert!(requests(&transport).is_empty());
+    cx.update(|window, cx| {
+        owner.update(cx, |view, cx| {
+            let snapshot = view.editors[&n(1)].snapshot(window, cx);
+            assert_eq!(snapshot.text, text);
+            assert_eq!(snapshot.selection.anchor, text.len() as i64);
+            assert!(snapshot.selection.head > previous_head);
+        });
+    });
+
+    // The native selection keys move by line boundaries. Place the exact caret
+    // for the independent newline check after verifying both directions.
+    set_end(cx);
+    cx.simulate_keystrokes("shift-enter");
+    draw(cx);
+    assert!(requests(&transport).is_empty());
+    cx.update(|window, cx| {
+        owner.update(cx, |view, cx| {
+            let editor = &view.editors[&n(1)];
+            assert_eq!(
+                editor.snapshot(window, cx).text,
+                "first line\nsecond line\n"
+            );
+            editor.mark_test_text("候補", window, cx);
+            assert!(editor.is_composing(cx));
+        });
+    });
+    draw(cx);
+    assert_eq!(ax_focus(cx), "ChatML expression");
+
+    transport.mailbox.lock().unwrap().drain(256);
+    cx.simulate_keystrokes("up");
+    draw(cx);
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(requests(&transport).is_empty());
+    cx.update(|_, cx| {
+        owner.update(cx, |view, cx| {
+            assert!(!view.editors[&n(1)].is_composing(cx));
+        });
+    });
+    assert_eq!(ax_focus(cx), "First");
+
+    apply(&owner, cx, vec![Op::SetListInput(n(2), None)]);
+    transport.mailbox.lock().unwrap().drain(256);
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    let events = transport.mailbox.lock().unwrap().drain(256);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event,
+                Event::EditorEvent(_, id, _, _, EditorEventKind::Submitted, _) if *id == n(1)
+            ))
+            .count(),
+        1
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::ListInput(..)))
+    );
+}
+
 #[test]
 fn pointer_and_accessibility_intents_preserve_context_and_retire_old_presses() {
     use gpui::accesskit::{Action, ActionData};

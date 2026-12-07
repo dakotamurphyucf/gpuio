@@ -9,8 +9,8 @@ pub use crate::toast::*;
 use crate::{HandlerId, NodeId, WindowId};
 use binprot::macros::BinProtWrite;
 
-// Exact epoch 12 adds the window retained-tree profile.
-pub const VERSION: i64 = 12;
+// Exact epoch 14 adds selection-only commands guarded by the observed editor selection.
+pub const VERSION: i64 = 14;
 pub const CAP_TREE: i64 = 1;
 pub const CAP_NATIVE_STYLES: i64 = 2;
 pub const CAP_FRAME_EVENTS: i64 = 4;
@@ -511,6 +511,12 @@ pub enum EditorUndoPolicy {
     Record,
     Reset,
 }
+#[derive(Clone, Debug, PartialEq, Eq, BinProtWrite)]
+pub struct EditorObservedSelection {
+    pub revision: i64,
+    pub selection: EditorSelection,
+    pub require_focus: bool,
+}
 #[derive(Clone, Debug, PartialEq, BinProtWrite)]
 pub enum EditorCommand {
     Replace(String, EditorSelectionPolicy, EditorUndoPolicy, Option<i64>),
@@ -525,6 +531,13 @@ pub enum EditorCommand {
     ScrollViewport(crate::editor_viewport::Offset),
     Search(crate::editor_search::Command),
     ReadRangeBounds(i64, EditorSelection),
+    ReplaceAtSelection(
+        String,
+        EditorSelectionPolicy,
+        EditorUndoPolicy,
+        EditorObservedSelection,
+    ),
+    SelectAtSelection(EditorSelection, EditorObservedSelection),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BinProtWrite)]
 pub enum EditorError {
@@ -542,6 +555,7 @@ pub enum EditorError {
     SearchUnavailable,
     StaleSearch,
     NotEditable,
+    StaleSelection,
 }
 #[derive(Clone, Debug, PartialEq, BinProtWrite)]
 pub enum EditorResult {

@@ -71,6 +71,32 @@ text mutation, including composition and undo/redo; typing then deleting back to
 the same text must still invalidate a stale conditional clear. Revision counters
 never wrap.
 
+An application accepting a completion can call
+`Gpuio_eio.Text_input.replace_if_selection_unchanged` with the snapshot that
+identified the insertion site. The native command checks the mounted lease,
+edit revision, directed byte selection and absence of marked text before
+editing. Movement can leave the edit revision unchanged. In that case a
+different anchor or head causes `Stale_selection`. The rejected operation leaves
+text, selection, composition and undo history intact.
+
+Use `Require_focused` for an action tied to the current editor, such as Tab or a
+click on a suggestion button configured with `Button.Focus.Preserve`. The editor
+must still own focus in the active window and remain eligible for focus.
+`Allow_unfocused` permits a guarded programmatic replacement. The operation
+keeps the current focus and uses the ordinary replacement and undo policies.
+The existing `replace_if_unchanged` remains the revision-only operation for an
+explicit programmatic replacement where caret movement need not cancel it.
+
+For caret movement or a programmatic range relative to an observed caret, use
+`Gpuio_eio.Text_input.select_if_selection_unchanged`. The same lease,
+revision, directed selection, focus and composition checks protect the
+movement. The editor applies the destination through its ordinary selection
+path and retains text, edit revision and Undo/Redo history. A destination
+must use valid UTF-8 boundaries in the current editor. The unconditional
+`select` operation is still available when an observed caret and revision are
+irrelevant. This conditional selection operation requires a matched
+epoch-14 native bridge.
+
 Bridge-owned single-line and multiline editors retain the bounded draft and
 active selection at the start of native composition. Cancelling marked text
 restores both, including when an input method explicitly reconverts preceding

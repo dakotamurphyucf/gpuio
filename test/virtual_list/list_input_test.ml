@@ -146,30 +146,33 @@ let%expect_test
     "either sibling order resolves query, retains input on reorder and skips unchanged \
      frames"
   =
-  List.iter [ true; false ] ~f:(fun first ->
-    let r = R.create window in
-    let l = list [ "a"; "b" ] in
-    let q = query () in
-    let initial = prepare r (frame ~first ~query:q l) in
-    let _, cfg = wire initial in
-    let query_id =
-      List.find_map_exn (ops initial) ~f:(function
-        | W.Op.Create (n, Input, _, _) -> Some n
-        | _ -> None)
-    in
-    assert (Option.equal Gpuio_protocol.Node_id.equal cfg.query (Some query_id));
-    assert (Option.equal Int64.equal cfg.cursor (Some 1L));
-    assert (Int64.equal cfg.generation 1L);
-    accept r initial;
-    let view = frame ~first:(not first) ~query:q l in
-    let reorder = prepare r view in
-    assert (not (has_input reorder));
-    accept r reorder;
-    let unchanged = prepare r view in
-    assert (Option.is_none (R.message unchanged));
-    accept r unchanged;
-    assert (Option.is_some (dispatch r (owner initial) (Confirm_active Primary)));
-    R.close r);
+  let modes = Text_input.Mode.[ Single_line, W.Kind.Input; Multiline, W.Kind.Textarea ] in
+  List.iter
+    (List.cartesian_product [ true; false ] modes)
+    ~f:(fun (first, (mode, kind)) ->
+      let r = R.create window in
+      let l = list [ "a"; "b" ] in
+      let q = query ~mode () in
+      let initial = prepare r (frame ~first ~query:q l) in
+      let _, cfg = wire initial in
+      let query_id =
+        List.find_map_exn (ops initial) ~f:(function
+          | W.Op.Create (n, candidate, _, _) when W.Kind.equal kind candidate -> Some n
+          | _ -> None)
+      in
+      assert (Option.equal Gpuio_protocol.Node_id.equal cfg.query (Some query_id));
+      assert (Option.equal Int64.equal cfg.cursor (Some 1L));
+      assert (Int64.equal cfg.generation 1L);
+      accept r initial;
+      let view = frame ~first:(not first) ~query:q l in
+      let reorder = prepare r view in
+      assert (not (has_input reorder));
+      accept r reorder;
+      let unchanged = prepare r view in
+      assert (Option.is_none (R.message unchanged));
+      accept r unchanged;
+      assert (Option.is_some (dispatch r (owner initial) (Confirm_active Primary)));
+      R.close r);
   [%expect {| |}]
 ;;
 
@@ -270,8 +273,8 @@ let%expect_test
   let invalids =
     [ View.column [ l ]
     ; frame ~query:(View.text ~key:(key "query") "not an input") l
-    ; frame ~query:(query ~mode:Multiline ()) l
     ; View.column [ View.column [ query () ]; l ]
+    ; View.column [ View.column [ query ~mode:Multiline () ]; l ]
     ; View.column [ query (); l; list ~name:"other" [ "a"; "b" ] ]
     ]
   in

@@ -526,7 +526,7 @@ let finalize_list_input builder ~query (mounted : _ mounted) =
       Option.map (List_input.Config.query config) ~f:(fun key ->
         match query key with
         | Some query -> query
-        | None -> fail "list query must name a direct sibling single-line input")
+        | None -> fail "list query must name a direct sibling text input")
     in
     let query_node = Option.map resolved ~f:fst in
     let query_controller = Option.map resolved ~f:snd in
@@ -604,7 +604,7 @@ let finalize_sibling_list_inputs builder children =
       List.filter_map children ~f:(fun child ->
         let view = View.Expert.describe child.view in
         match view.kind, view.key, view.editor with
-        | Input, Some key, Some editor ->
+        | (Input | Textarea), Some key, Some editor ->
           Some (Key.to_string key, (child.id, editor.controller))
         | _ -> None)
       |> String.Map.of_alist_exn

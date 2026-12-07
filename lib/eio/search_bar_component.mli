@@ -17,6 +17,7 @@ val open_ : t -> ?replace:bool -> unit -> unit Bonsai.Effect.t
 val wrap
   :  ?style:Gpuio.Style.t
   -> ?bar_style:Gpuio.Style.t
+  -> ?content_style:Gpuio.Style.t
   -> t
   -> Gpuio_bonsai.View.t
   -> Gpuio_bonsai.View.t

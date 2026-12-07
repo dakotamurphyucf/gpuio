@@ -9,6 +9,7 @@ use gpuio_protocol::{
     accessibility::OptionItem,
     list::{Axis, Row},
     list_input::{Config, Confirmation, Gesture, Navigation, Request},
+    v1::Kind,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -70,12 +71,28 @@ fn confirmation(modifiers: gpui::Modifiers) -> Confirmation {
         Confirmation::Primary
     }
 }
-fn intent(key: &Keystroke, axis: Axis, select_on_navigation: bool, query: bool) -> Option<Request> {
+#[derive(Clone, Copy)]
+enum KeyTarget {
+    List,
+    SingleLineQuery,
+    MultilineQuery,
+}
+
+fn intent(
+    key: &Keystroke,
+    axis: Axis,
+    select_on_navigation: bool,
+    target: KeyTarget,
+) -> Option<Request> {
     let m = key.modifiers;
+    let query = !matches!(target, KeyTarget::List);
     if m.alt
         || m.function
         || (cfg!(target_os = "macos") && m.control)
         || (!cfg!(target_os = "macos") && m.platform)
+        || (matches!(target, KeyTarget::MultilineQuery)
+            && m.modified()
+            && matches!(key.key.as_str(), "up" | "down"))
     {
         return None;
     }
@@ -212,8 +229,8 @@ impl View {
             }
             let config = node.list_input?;
             let root = self.lists.get(&owner)?.borrow().list_focus.clone()?;
-            let query = if root.is_focused(window) {
-                false
+            let target = if root.is_focused(window) {
+                KeyTarget::List
             } else {
                 let query = config.query?;
                 if focused != query || !self.focus.borrow().eligible(query) {
@@ -223,9 +240,13 @@ impl View {
                 if !editor.focus_handle(cx).is_focused(window) || editor.is_composing(cx) {
                     return None;
                 }
-                true
+                match tree.get(query)?.kind {
+                    Kind::Input => KeyTarget::SingleLineQuery,
+                    Kind::Textarea => KeyTarget::MultilineQuery,
+                    _ => return None,
+                }
             };
-            intent(key, node.list_axis, config.selection_on_navigation, query)
+            intent(key, node.list_axis, config.selection_on_navigation, target)
                 .map(|request| (route, request))
         })();
         let Some((route, request)) = request else {
@@ -409,18 +430,22 @@ mod tests {
                 "shift-tab",
                 "a",
             ] {
-                assert_eq!(intent(&key(text), axis, true, true), None, "query {text}");
+                assert_eq!(
+                    intent(&key(text), axis, true, KeyTarget::SingleLineQuery),
+                    None,
+                    "query {text}"
+                );
             }
             assert_eq!(
-                intent(&key("down"), axis, false, true),
+                intent(&key("down"), axis, false, KeyTarget::SingleLineQuery),
                 Some(Request::Navigate(Navigation::Next, None))
             );
             assert_eq!(
-                intent(&key("enter"), axis, false, true),
+                intent(&key("enter"), axis, false, KeyTarget::SingleLineQuery),
                 Some(Request::ConfirmActive(Confirmation::Primary))
             );
             assert_eq!(
-                intent(&key("escape"), axis, false, true),
+                intent(&key("escape"), axis, false, KeyTarget::SingleLineQuery),
                 Some(Request::Cancel)
             );
         }
@@ -429,15 +454,15 @@ mod tests {
             (Axis::Horizontal, "left", "right"),
         ] {
             assert_eq!(
-                intent(&key(next), axis, true, false),
+                intent(&key(next), axis, true, KeyTarget::List),
                 Some(Request::Navigate(Navigation::Next, Some(Gesture::Replace)))
             );
             assert_eq!(
-                intent(&key(previous), axis, false, false),
+                intent(&key(previous), axis, false, KeyTarget::List),
                 Some(Request::Navigate(Navigation::Previous, None))
             );
             assert_eq!(
-                intent(&key(&format!("shift-{next}")), axis, false, false),
+                intent(&key(&format!("shift-{next}")), axis, false, KeyTarget::List),
                 Some(Request::Navigate(
                     Navigation::Next,
                     Some(Gesture::Range { extend: false })
@@ -449,27 +474,42 @@ mod tests {
                 "ctrl"
             };
             assert_eq!(
-                intent(&key(&format!("{modifier}-{next}")), axis, true, false),
+                intent(
+                    &key(&format!("{modifier}-{next}")),
+                    axis,
+                    true,
+                    KeyTarget::List
+                ),
                 Some(Request::Navigate(Navigation::Next, None))
             );
             assert_eq!(
-                intent(&key(&format!("{modifier}-shift-{next}")), axis, true, false),
+                intent(
+                    &key(&format!("{modifier}-shift-{next}")),
+                    axis,
+                    true,
+                    KeyTarget::List
+                ),
                 Some(Request::Navigate(
                     Navigation::Next,
                     Some(Gesture::Range { extend: true })
                 ))
             );
             assert_eq!(
-                intent(&key(&format!("{modifier}-enter")), axis, true, false),
+                intent(
+                    &key(&format!("{modifier}-enter")),
+                    axis,
+                    true,
+                    KeyTarget::List
+                ),
                 Some(Request::ConfirmActive(Confirmation::Secondary))
             );
         }
         assert_eq!(
-            intent(&key("space"), Axis::Vertical, false, false),
+            intent(&key("space"), Axis::Vertical, false, KeyTarget::List),
             Some(Request::SelectActive(Gesture::Toggle))
         );
         assert_eq!(
-            intent(&key("shift-f10"), Axis::Vertical, false, false),
+            intent(&key("shift-f10"), Axis::Vertical, false, KeyTarget::List),
             Some(Request::ContextActive)
         );
         for text in [
@@ -481,7 +521,10 @@ mod tests {
             "alt-enter",
             "shift-escape",
         ] {
-            assert_eq!(intent(&key(text), Axis::Vertical, true, false), None);
+            assert_eq!(
+                intent(&key(text), Axis::Vertical, true, KeyTarget::List),
+                None
+            );
         }
     }
 }

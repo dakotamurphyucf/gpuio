@@ -6,6 +6,10 @@ module Selection = struct
     ; head : int64
     }
   [@@deriving bin_io, equal, sexp_of]
+
+  let valid { anchor; head } =
+    Int64.(0L <= anchor && anchor <= 262_144L && 0L <= head && head <= 262_144L)
+  ;;
 end
 
 module Privacy = struct
@@ -57,6 +61,15 @@ module Undo_policy = struct
   [@@deriving bin_io, equal, sexp_of]
 end
 
+module Observed_selection = struct
+  type t =
+    { revision : int64
+    ; selection : Selection.t
+    ; require_focus : bool
+    }
+  [@@deriving bin_io, equal, sexp_of]
+end
+
 module Command = struct
   type t =
     | Replace of string * Selection_policy.t * Undo_policy.t * int64 option
@@ -71,6 +84,9 @@ module Command = struct
     | Scroll_viewport of Editor_viewport_wire.Offset.t
     | Search of Editor_search_wire.Command.t
     | Read_range_bounds of int64 * Selection.t
+    | Replace_at_selection of
+        string * Selection_policy.t * Undo_policy.t * Observed_selection.t
+    | Select_at_selection of Selection.t * Observed_selection.t
   [@@deriving bin_io, equal, sexp_of]
 end
 
@@ -90,6 +106,7 @@ module Error = struct
     | Search_unavailable
     | Stale_search
     | Not_editable
+    | Stale_selection
   [@@deriving bin_io, equal, sexp_of]
 end
 

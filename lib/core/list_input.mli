@@ -31,10 +31,11 @@ module Config : sig
       accepted callback may already be queued while a new render is in flight.
 
       [cursor] is a logical row key, possibly not mounted yet. [query] names a
-      direct sibling single-line input by its View key (normally its controller
-      key). Either sibling order is supported; one query may serve only one list.
-      The input owns editing/composition; the list receives eligible navigation,
-      confirmation, context and cancel intents. No query means root focus only. *)
+      direct sibling single-line or multiline [View.text_input] by its View key
+      (normally its controller key). Either sibling order is supported; one query may
+      serve only one list. The input owns editing and composition; the list receives
+      eligible navigation, confirmation, context and cancel intents. Modified Up and
+      Down stay with a multiline editor. No query means root focus only. *)
   val create
     :  epoch:Key.t
     -> ?cursor:Key.t

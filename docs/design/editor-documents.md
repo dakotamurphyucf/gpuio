@@ -18,16 +18,19 @@ its lifecycles remain current. The runtime reports an unchanged invalid
 placement once. Fix the desired view and, for a transfer between windows,
 await detachment before mounting the new placement.
 
-Removing the view or closing its window transfers the committed draft and
-selection to the session. An incomplete composition is cancelled during the
-transfer, restoring the pre-mark bytes and selection and advancing the source
-revision. Once the platform commits marked text, the draft keeps the committed
-bytes and subsequent edits, even when the platform omits a separate unmark
-callback. The application can read or save a detached document, mount it
-again, or close it. A remount restores the draft and selection, uses a new
-view lease and starts a fresh undo history, including when the caller reuses
-the same view key. Effects that require an attachment use the corresponding
-document snapshot to bind the action to that exact native view.
+Removing the view or closing its window transfers the committed draft,
+selection and last painted scroll position to the session. An incomplete
+composition is cancelled during the transfer, restoring the pre-mark bytes
+and selection and advancing the source revision. Once the platform commits
+marked text, the draft keeps the committed bytes and subsequent edits, even
+when the platform omits a separate unmark callback. The application can read
+or save a detached document, mount it again, or close it. A remount restores
+the draft and selection and clamps both scroll axes to the new layout. A new
+document or a reload while detached starts with the default viewport. A
+remount uses a new view lease and starts a fresh undo history, including
+when the caller reuses the same view key. Effects that require an attachment
+use the corresponding document snapshot to bind the action to that exact
+native view.
 
 The retained source editor uses its resolved solid, opaque background and
 foreground for the line-number gutter. The current line number uses the full

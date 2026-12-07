@@ -5367,3 +5367,107 @@ index 0d1ee47c..f2ea6fa2 100644
              }));
          self.defer(|_| activate());
          subscription
+--- a/src/text_system/line_wrapper.rs
++++ b/src/text_system/line_wrapper.rs
+@@ -65,17 +65,9 @@
+                             continue;
+                         }
+ 
+-                        if Self::is_word_char(c) {
+-                            if prev_c == ' ' && c != ' ' && first_non_whitespace_ix.is_some() {
+-                                last_candidate_ix = ix;
+-                                last_candidate_width = width;
+-                            }
+-                        } else {
+-                            // CJK may not be space separated, e.g.: `Hello world你好世界`
+-                            if c != ' ' && first_non_whitespace_ix.is_some() {
+-                                last_candidate_ix = ix;
+-                                last_candidate_width = width;
+-                            }
++                        if first_non_whitespace_ix.is_some() && Self::can_wrap_before(prev_c, c) {
++                            last_candidate_ix = ix;
++                            last_candidate_width = width;
+                         }
+ 
+                         if c != ' ' && first_non_whitespace_ix.is_none() {
+@@ -377,12 +369,7 @@
+ 
+             let char_width = self.width_for_char(c);
+ 
+-            if Self::is_word_char(c) {
+-                if prev_c == ' ' && first_non_whitespace_ix.is_some() {
+-                    last_candidate_ix = ix;
+-                    last_candidate_width = width;
+-                }
+-            } else if c != ' ' && first_non_whitespace_ix.is_some() {
++            if first_non_whitespace_ix.is_some() && Self::can_wrap_before(prev_c, c) {
+                 last_candidate_ix = ix;
+                 last_candidate_width = width;
+             }
+@@ -443,6 +430,14 @@
+ 
+         // Text fits within max_lines without truncation.
+         (text, Cow::Borrowed(runs))
++    }
++
++    /// Prefer a break at the start of a word or before a breakable character.
++    /// A thin arrow in a type signature stays together when it fits on a line.
++    pub(crate) fn can_wrap_before(previous: char, current: char) -> bool {
++        current != ' '
++            && (previous == ' '
++                || (!Self::is_word_char(current) && (previous, current) != ('-', '>')))
+     }
+ 
+     /// Any character in this list should be treated as a word character,
+@@ -1122,6 +1117,29 @@
+     }
+ 
+     #[test]
++    fn type_arrows_stay_together_across_fragment_boundaries() {
++        let mut wrapper = build_wrapper();
++        let text = "fun('a) -> task<'b> -> unit";
++        let arrow_tips = text
++            .match_indices("->")
++            .map(|(i, _)| i + 1)
++            .collect::<Vec<_>>();
++        let fragments = [
++            LineFragment::text("fun('a) -"),
++            LineFragment::text("> task<'b> -> unit"),
++        ];
++
++        for width in 40..240 {
++            for boundary in wrapper.wrap_line(&fragments, px(width as f32)) {
++                assert!(
++                    !arrow_tips.contains(&boundary.ix),
++                    "split an arrow at width {width}"
++                );
++            }
++        }
++    }
++
++    #[test]
+     fn test_is_word_char() {
+         #[track_caller]
+         fn assert_word(word: &str) {
+--- a/src/text_system/line_layout.rs
++++ b/src/text_system/line_layout.rs
+@@ -226,16 +226,9 @@
+ 
+             // Here is very similar to `LineWrapper::wrap_line` to determine text wrapping,
+             // but there are some differences, so we have to duplicate the code here.
+-            if LineWrapper::is_word_char(ch) {
+-                if prev_ch == ' ' && ch != ' ' && first_non_whitespace_ix.is_some() {
+-                    last_candidate_ix = Some(boundary);
+-                    last_candidate_x = x;
+-                }
+-            } else {
+-                if ch != ' ' && first_non_whitespace_ix.is_some() {
+-                    last_candidate_ix = Some(boundary);
+-                    last_candidate_x = x;
+-                }
++            if first_non_whitespace_ix.is_some() && LineWrapper::can_wrap_before(prev_ch, ch) {
++                last_candidate_ix = Some(boundary);
++                last_candidate_x = x;
+             }
+ 
+             if ch != ' ' && first_non_whitespace_ix.is_none() {

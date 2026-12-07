@@ -34,8 +34,8 @@ module Desktop = Desktop_wire
 module Notification = Notification_wire
 module Grid_location = Grid_location_wire
 
-(* Epoch 12 adds the window retained-tree profile. *)
-let version = 12L
+(* Epoch 13 adds replacement guarded by the observed editor selection. *)
+let version = 14L
 let capabilities = 9223372036854775807L
 let max_message_bytes = 1_048_576
 
@@ -1076,13 +1076,19 @@ module Message = struct
           | Append (_, _, data) -> String.length data > Asset.max_chunk_bytes
           | Begin _ | Finish _ | Release _ -> false)
       | Editor_command (correlation, _, _, Read_range_bounds (revision, range)) ->
-        Int64.(
-          correlation <= 0L
-          || revision < 0L
-          || range.anchor < 0L
-          || range.head < 0L
-          || range.anchor > 262_144L
-          || range.head > 262_144L)
+        Int64.(correlation <= 0L || revision < 0L) || not (Editor.Selection.valid range)
+      | Editor_command
+          (correlation, _, _, Replace_at_selection (_, selection, _, observed)) ->
+        Int64.(correlation <= 0L || observed.revision < 0L)
+        || (not (Editor.Selection.valid observed.selection))
+        ||
+          (match selection with
+          | Start | End | Preserve -> false
+          | Select range -> not (Editor.Selection.valid range))
+      | Editor_command (correlation, _, _, Select_at_selection (selection, observed)) ->
+        Int64.(correlation <= 0L || observed.revision < 0L)
+        || (not (Editor.Selection.valid observed.selection))
+        || not (Editor.Selection.valid selection)
       | Hello _
       | Open _
       | Close _

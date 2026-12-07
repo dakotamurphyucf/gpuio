@@ -98,9 +98,10 @@ fn editor_error(value: EditorError) -> Error {
         EditorError::NativeFailure => Error::NativeFailure,
         EditorError::InvalidText => Error::InvalidText,
         EditorError::FocusBlocked => Error::FocusBlocked,
-        EditorError::SearchUnavailable | EditorError::StaleSearch | EditorError::NotEditable => {
-            Error::NativeFailure
-        }
+        EditorError::SearchUnavailable
+        | EditorError::StaleSearch
+        | EditorError::NotEditable
+        | EditorError::StaleSelection => Error::NativeFailure,
     }
 }
 
@@ -610,6 +611,8 @@ fn edit_matches(command: &EditorCommand, previous: &Snapshot, next: &Snapshot) -
         | EditorCommand::ReadViewport
         | EditorCommand::ScrollViewport(_)
         | EditorCommand::Search(_)
+        | EditorCommand::ReplaceAtSelection(..)
+        | EditorCommand::SelectAtSelection(..)
         | EditorCommand::ReadRangeBounds(..) => false, // never prepared
     }
 }

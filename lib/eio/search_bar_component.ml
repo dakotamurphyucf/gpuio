@@ -42,7 +42,7 @@ type t =
 
 let error_message = function
   | Input.Command_error.Composing -> "Finish composing text before using this action."
-  | Stale_search | Stale_revision ->
+  | Stale_search | Stale_revision | Stale_selection ->
     "Search changed. Review the current match and try again."
   | Limit_exceeded -> "The replacement would exceed the editor's size limit."
   | Invalid_text -> "This text is not allowed by the editor's input rules."
@@ -154,6 +154,11 @@ let session edit ~target ~replacement_seed ~save_replacement lifetime graph =
     let run command = perform (fun ~notice:_ ~send ~read:_ -> send command E.Ignore) in
     let invalid_query = perform (fun ~notice ~send:_ ~read:_ -> notice invalid_message) in
     let metadata = Option.value_exn target.search in
+    let with_replacement read continue =
+      if S.Mode.equal (S.Snapshot.mode metadata) Replace
+      then read replacement (fun _ -> continue)
+      else continue
+    in
     let navigate direction =
       perform (fun ~notice ~send ~read ->
         read query (fun snapshot ->
@@ -164,7 +169,7 @@ let session edit ~target ~replacement_seed ~save_replacement lifetime graph =
     let close =
       perform (fun ~notice:_ ~send ~read ->
         read query (fun _ ->
-          read replacement (fun _ -> send (Close_and_focus metadata) E.Ignore)))
+          with_replacement read (send (Close_and_focus metadata) E.Ignore)))
     in
     let replace all =
       perform (fun ~notice ~send ~read ->
@@ -187,7 +192,7 @@ let session edit ~target ~replacement_seed ~save_replacement lifetime graph =
     in
     let reopen ~replace =
       perform (fun ~notice:_ ~send ~read ->
-        read query (fun _ -> read replacement (fun _ -> send (Open { replace }) E.Ignore)))
+        read query (fun _ -> with_replacement read (send (Open { replace }) E.Ignore)))
     in
     let toggle_case =
       perform (fun ~notice:_ ~send ~read ->
@@ -359,21 +364,22 @@ let session edit ~target ~replacement_seed ~save_replacement lifetime graph =
                (reopen ~replace:(not (S.Mode.equal mode Replace)))
            ; status count
            ]
-       ; V.column
-           ~key:(key "replacement")
-           ~style:(style [ Display (if S.Mode.equal mode Replace then Flex else Hidden) ])
-           [ V.row
-               ~style:(style [ Gap (px 8.); Wrap Wrap ])
-               [ field
-                   replacement
-                   ~label:"Replace with"
-                   ~initial_text:replacement_seed
-                   ~auto_focus:false
-               ; button ~disabled:(not can_replace) "Replace" (replace false)
-               ; button ~disabled:(not can_replace) "Replace all" (replace true)
-               ]
-           ]
        ]
+       @ (if S.Mode.equal mode Replace
+          then
+            [ V.row
+                ~key:(key "replacement")
+                ~style:(style [ Gap (px 8.); Wrap Wrap ])
+                [ field
+                    replacement
+                    ~label:"Replace with"
+                    ~initial_text:replacement_seed
+                    ~auto_focus:false
+                ; button ~disabled:(not can_replace) "Replace" (replace false)
+                ; button ~disabled:(not can_replace) "Replace all" (replace true)
+                ]
+            ]
+          else [])
        @ Option.to_list (Option.map error ~f:(status ~alert:true)))
   in
   { reopen
@@ -454,7 +460,7 @@ let create edit ~target graph =
 
 let open_ t ?(replace = false) () = t.open_search ~replace
 
-let wrap ?style:outer_style ?bar_style t content =
+let wrap ?style:outer_style ?bar_style ?content_style t content =
   let commands =
     [ command "find" "Find in editor" [ chord ~modifiers:[ Primary ] "f" ] (open_ t ())
     ; command
@@ -471,7 +477,7 @@ let wrap ?style:outer_style ?bar_style t content =
     [ V.column
         ~key:(key "search-bar")
         (Option.to_list (Option.map t.session ~f:(fun session -> session.view bar_style)))
-    ; V.column ~key:(key "editor-content") [ content ]
+    ; V.column ?style:content_style ~key:(key "editor-content") [ content ]
     ; V.column
         ~key:(key "search-error")
         (Option.to_list (Option.map t.error ~f:(status ~alert:true)))

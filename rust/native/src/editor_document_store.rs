@@ -68,6 +68,8 @@ pub(crate) struct Draft {
     pub selection: EditorSelection,
     pub composition: Option<EditorSelection>,
     pub lexical: Vec<SourceHighlightSpan>,
+    /// The last painted placement offset. Native layout clamps it on remount.
+    pub viewport: Option<gpui::Point<gpui::Pixels>>,
 }
 
 impl Draft {
@@ -78,6 +80,7 @@ impl Draft {
             selection: EditorSelection { anchor: 0, head: 0 },
             composition: None,
             lexical: Vec::new(),
+            viewport: None,
         }
     }
 }
